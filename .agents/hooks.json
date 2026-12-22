@@ -1,0 +1,22 @@
+{
+  "env-check": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "..\\.venv\\Scripts\\python.exe scripts\\session_env_check.py",
+        "timeout": 10
+      }
+    ]
+  },
+  "ruff-quality-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "..\\.venv\\Scripts\\python.exe scripts\\stop_ruff_check.py",
+        "timeout": 15
+      }
+    ]
+  }
+}
