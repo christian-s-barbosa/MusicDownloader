@@ -115,11 +115,13 @@ def test_e2e_cancel_running_download_filter_and_retry_via_ui(
     assert started.wait(timeout=5.0), "Worker de download não iniciou a tempo."
 
     job_card = page.locator("#jobsList .job-item").first
+    expect(job_card.locator(".status-badge")).to_have_text("Baixando")
     cancel_btn = job_card.locator('[data-action="cancel-job"]')
     expect(cancel_btn).to_be_visible()
 
-    # Cancela enquanto o download está em andamento
-    cancel_btn.click()
+    # Cancela enquanto o download está em andamento e aguarda o servidor registrar o pedido
+    with page.expect_response(lambda resp: resp.url.endswith("/cancel") and resp.status == 200):
+        cancel_btn.click()
     gate.set()
 
     expect(job_card.locator(".status-badge")).to_have_text("Cancelado")

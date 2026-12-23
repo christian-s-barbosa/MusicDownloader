@@ -148,3 +148,29 @@ def test_repository_marks_cancelled_and_allows_cleanup(tmp_path: Path) -> None:
 
     assert repo.delete_job("cancel1") is True
     assert repo.get_job("cancel1") is None
+
+
+def test_repository_update_status_does_not_overwrite_terminal_job(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "jobs.db")
+    repo.initialize()
+
+    repo.create_job(
+        job_id="term1",
+        url="https://youtu.be/444",
+        title="Finalizado",
+        audio_quality="192",
+        allow_playlist=False,
+        embed_thumbnail=True,
+        embed_metadata=True,
+    )
+    repo.mark_cancelled("term1")
+
+    after = repo.update_status(
+        "term1",
+        status="downloading",
+        stage="Cancelando...",
+        percent=50.0,
+    )
+    assert after is not None
+    assert after.status == "cancelled"
+    assert after.stage == "Cancelado"

@@ -289,11 +289,11 @@ class JobManager:
             if cancel_event is None:
                 cancel_event = threading.Event()
                 self._cancel_events[job_id] = cancel_event
-            cancel_event.set()
             future = self._futures.get(job_id)
 
         # Se ainda não iniciou no pool de threads, cancela imediatamente
         if future is not None and future.cancel():
+            cancel_event.set()
             with self._lock:
                 self._live_metrics.pop(job_id, None)
                 self._cancel_events.pop(job_id, None)
@@ -304,19 +304,24 @@ class JobManager:
             self.publish_event("job_cancelled", response.model_dump())
             return response
 
-        # Se já está em execução, sinaliza feedback imediato até o hook interromper
+        # Se já está em execução, registra e publica "Cancelando..." ANTES de acordar o worker,
+        # evitando que este update sobrescreva o estado final 'cancelled' publicado pelo worker.
         with self._lock:
             live = self._live_metrics.get(job_id)
+            active_status = live.status if live is not None else existing.status
             if live is not None:
                 live.stage = "Cancelando..."
         updated = self._repository.update_status(
             job_id,
-            status=existing.status,
+            status=active_status,
             stage="Cancelando...",
         )
         assert updated is not None
         response = self._record_to_response(updated)
-        self.publish_event("job_progress", response.model_dump())
+        if updated.status in {"queued", "downloading", "postprocessing"}:
+            self.publish_event("job_progress", response.model_dump())
+
+        cancel_event.set()
         return response
 
     def retry_job(self, job_id: str) -> JobResponse:
