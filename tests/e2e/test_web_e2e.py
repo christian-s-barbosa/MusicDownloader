@@ -266,3 +266,41 @@ def test_e2e_batch_download_and_export_library_zip(
         names = sorted(zf.namelist())
         assert len(names) == 2
         assert all(name.endswith(".mp3") for name in names)
+
+
+def test_e2e_edit_mp3_id3_metadata_via_modal(
+    start_live_server: Callable[..., LiveServerHandle],
+    page: Page,
+) -> None:
+    server = start_live_server()
+    page.goto(server.base_url)
+    expect(page.locator("#sseLabel")).to_have_text("SSE conectado")
+
+    # Baixa uma música primeiro
+    page.locator("#urlInput").fill(SAMPLE_VIDEO_URL)
+    page.locator("#submitBtn").click()
+    expect(page.locator("#filesList .file-item")).to_have_count(1)
+
+    # Abre modal de edição de tags ID3
+    page.locator('#filesList [data-action="edit-file-metadata"]').click()
+    expect(page.locator("#metadataModal")).to_have_class("modal-backdrop visible")
+    expect(page.locator("#metaTitleInput")).to_have_value("Easy Lover (ID3 Real)")
+
+    page.locator("#metaTitleInput").fill("Easy Lover")
+    page.locator("#metaArtistInput").fill("Philip Bailey")
+    page.locator("#metaAlbumInput").fill("Chinese Wall")
+    page.locator("#saveMetadataBtn").click()
+
+    expect(page.locator("#metadataModal")).not_to_have_class("modal-backdrop visible")
+
+    file_item = page.locator("#filesList .file-item").first
+    expect(file_item.locator(".file-title")).to_have_text("Easy Lover")
+    expect(file_item.locator(".file-sub")).to_contain_text("Philip Bailey")
+    expect(file_item.locator(".file-sub")).to_contain_text("Chinese Wall")
+
+    # Recarrega a página e busca pelo álbum para provar persistência real no MP3
+    page.reload()
+    expect(page.locator("#sseLabel")).to_have_text("SSE conectado")
+    page.locator("#fileSearch").fill("Chinese Wall")
+    expect(page.locator("#filesList .file-item")).to_have_count(1)
+    expect(page.locator("#filesList .file-item .file-title").first).to_have_text("Easy Lover")

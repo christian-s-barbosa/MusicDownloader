@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from mutagen.id3 import ID3, TIT2, TPE1
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1
 
 # Cabeçalho MPEG-1 Layer III, 128 kbps, 44100 Hz, Stereo, sem CRC, sem padding.
 # Tamanho exato do frame: floor(144 * 128000 / 44100) = 417 bytes.
@@ -23,18 +23,32 @@ def write_valid_mp3(
     duration_seconds: float = 2.0,
     title: str | None = None,
     artist: str | None = None,
+    album: str | None = None,
+    cover_bytes: bytes | None = None,
 ) -> Path:
     """Cria um arquivo MP3 válido (128 kbps, 44.1 kHz) e grava tags ID3 reais se informadas."""
     filepath.parent.mkdir(parents=True, exist_ok=True)
     frame_count = max(1, math.ceil(duration_seconds * _SAMPLE_RATE / _SAMPLES_PER_FRAME))
     filepath.write_bytes(_MP3_SILENT_FRAME * frame_count)
 
-    if title is not None or artist is not None:
+    if any(value is not None for value in (title, artist, album, cover_bytes)):
         tags = ID3()
         if title is not None:
             tags.add(TIT2(encoding=3, text=title))
         if artist is not None:
             tags.add(TPE1(encoding=3, text=artist))
+        if album is not None:
+            tags.add(TALB(encoding=3, text=album))
+        if cover_bytes is not None:
+            tags.add(
+                APIC(
+                    encoding=3,
+                    mime="image/jpeg",
+                    type=3,
+                    desc="Cover",
+                    data=cover_bytes,
+                )
+            )
         tags.save(filepath)
 
     return filepath

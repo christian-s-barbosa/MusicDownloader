@@ -23,6 +23,7 @@
     previewTitle: null,
     currentFile: null,
     pendingDeletePath: null,
+    pendingEditPath: null,
     eventSource: null,
     hasConnectedOnce: false,
     batchMode: false,
@@ -81,6 +82,14 @@
   const deleteModal = document.getElementById("deleteModal");
   const deleteModalPath = document.getElementById("deleteModalPath");
   const confirmDeleteBtn = document.getElementById("confirmDeleteBtn");
+  const metadataModal = document.getElementById("metadataModal");
+  const metadataModalPath = document.getElementById("metadataModalPath");
+  const metadataForm = document.getElementById("metadataForm");
+  const metaTitleInput = document.getElementById("metaTitleInput");
+  const metaArtistInput = document.getElementById("metaArtistInput");
+  const metaAlbumInput = document.getElementById("metaAlbumInput");
+  const metadataModalError = document.getElementById("metadataModalError");
+  const saveMetadataBtn = document.getElementById("saveMetadataBtn");
 
   // Utilitários
   function escapeHtml(value) {
@@ -467,6 +476,7 @@
       return (
         file.title.toLowerCase().includes(query) ||
         (file.artist || "").toLowerCase().includes(query) ||
+        (file.album || "").toLowerCase().includes(query) ||
         file.folder.toLowerCase().includes(query) ||
         file.filename.toLowerCase().includes(query)
       );
@@ -520,11 +530,19 @@
               <div class="file-title" title="${escapeHtml(file.title)}">${escapeHtml(file.title)}</div>
               <div class="file-sub">
                 <span>${escapeHtml(file.artist || "Artista desconhecido")}</span>
+                ${file.album ? `<span class="album-tag">💿 ${escapeHtml(file.album)}</span>` : ""}
                 ${file.folder ? `<span class="folder-tag">📁 ${escapeHtml(file.folder)}</span>` : ""}
                 <span class="mono">${escapeHtml(techMeta)}</span>
               </div>
             </div>
             <div class="file-actions">
+              <button
+                type="button"
+                class="icon-btn"
+                data-action="edit-file-metadata"
+                data-path="${escapeHtml(file.relative_path)}"
+                title="Editar tags ID3"
+              >✎</button>
               <a class="icon-btn" href="${downloadHref}" download title="Baixar MP3">⬇</a>
               <button
                 type="button"
@@ -1109,6 +1127,7 @@
       return (
         file.title.toLowerCase().includes(query) ||
         (file.artist || "").toLowerCase().includes(query) ||
+        (file.album || "").toLowerCase().includes(query) ||
         file.folder.toLowerCase().includes(query) ||
         file.filename.toLowerCase().includes(query)
       );
@@ -1221,10 +1240,76 @@
 
     if (action === "play-path") {
       playByRelativePath(target.dataset.path);
+    } else if (action === "edit-file-metadata") {
+      const file = state.files.find((item) => item.relative_path === target.dataset.path);
+      if (!file) return;
+      state.pendingEditPath = file.relative_path;
+      metadataModalPath.textContent = `${state.outputDir}/${file.relative_path}`;
+      metaTitleInput.value = file.title || "";
+      metaArtistInput.value = file.artist || "";
+      metaAlbumInput.value = file.album || "";
+      metadataModalError.textContent = "";
+      metadataModalError.classList.remove("visible");
+      metadataModal.classList.add("visible");
+      metaTitleInput.focus();
     } else if (action === "ask-delete-file") {
       state.pendingDeletePath = target.dataset.path;
       deleteModalPath.textContent = `${state.outputDir}/${state.pendingDeletePath}`;
       deleteModal.classList.add("visible");
+    }
+  });
+
+  // Modal de edição de tags ID3
+  document.getElementById("cancelMetadataBtn").addEventListener("click", () => {
+    state.pendingEditPath = null;
+    metadataModal.classList.remove("visible");
+  });
+
+  metadataForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.pendingEditPath) return;
+
+    const title = metaTitleInput.value.trim();
+    if (!title) {
+      metadataModalError.textContent = "Informe o título da faixa.";
+      metadataModalError.classList.add("visible");
+      metaTitleInput.focus();
+      return;
+    }
+
+    metadataModalError.classList.remove("visible");
+    saveMetadataBtn.disabled = true;
+    saveMetadataBtn.textContent = "Salvando...";
+
+    try {
+      const updated = await apiRequest(
+        `/api/files/${encodeRelativePath(state.pendingEditPath)}/metadata`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            title,
+            artist: metaArtistInput.value.trim() || null,
+            album: metaAlbumInput.value.trim() || null,
+          }),
+        },
+      );
+
+      if (state.currentFile && state.currentFile.relative_path === updated.relative_path) {
+        state.currentFile = updated;
+        playerTitle.textContent = updated.title;
+        playerArtist.textContent = `${updated.artist || "MP3"} • ${updated.relative_path}`;
+      }
+
+      state.pendingEditPath = null;
+      metadataModal.classList.remove("visible");
+      await loadFiles();
+      showToast("Tags ID3 atualizadas com sucesso");
+    } catch (err) {
+      metadataModalError.textContent = err.message;
+      metadataModalError.classList.add("visible");
+    } finally {
+      saveMetadataBtn.disabled = false;
+      saveMetadataBtn.textContent = "Salvar tags";
     }
   });
 

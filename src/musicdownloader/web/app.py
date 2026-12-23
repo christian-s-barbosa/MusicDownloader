@@ -28,6 +28,7 @@ from musicdownloader.web.routes.ui import router as ui_router
 from musicdownloader.web.storage import (
     InvalidMediaPathError,
     MediaFileNotFoundError,
+    MediaMetadataError,
     MediaStorage,
 )
 
@@ -160,6 +161,14 @@ def create_app(
             status.HTTP_404_NOT_FOUND,
             str(exc),
             "media_file_not_found",
+        )
+
+    @app.exception_handler(MediaMetadataError)
+    async def _handle_media_metadata_error(_: Request, exc: MediaMetadataError) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            str(exc),
+            "media_metadata_error",
         )
 
     app.include_router(api_router)
