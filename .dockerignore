@@ -1,0 +1,32 @@
+# Ambientes e caches locais
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Controle de versão e automações do agente
+.git/
+.gitignore
+.agents/
+AGENTS.md
+
+# Mídia e downloads locais
+downloads/
+*.mp3
+*.mp4
+*.m4a
+*.webm
+*.wav
+*.part
+*.ytdl
+
+# Testes e arquivos de editor
+tests/
+.env
+.env.*
+.vscode/
+.idea/
+*.log

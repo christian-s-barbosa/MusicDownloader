@@ -1,0 +1,15 @@
+services:
+  cli:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: musicdownloader:latest
+    environment:
+      MUSICDOWNLOADER_OUTPUT_DIR: /downloads
+      MUSICDOWNLOADER_DEFAULT_QUALITY: "192"
+    volumes:
+      - ./downloads:/downloads
+    # Uso:
+    #   docker compose run --rm cli "https://www.youtube.com/watch?v=..."
+    #   docker compose run --rm cli "https://www.youtube.com/watch?v=..." --info
+    #   docker compose run --rm cli "https://www.youtube.com/playlist?list=..." --playlist -q 320

@@ -234,3 +234,42 @@ def test_cli_handles_download_error_in_info_mode(monkeypatch: pytest.MonkeyPatch
     )
     assert result.exit_code == 1
     assert "Sem conexão." in result.output
+
+
+def test_cli_respects_env_vars_for_output_and_quality(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[DownloadRequest] = []
+
+    class FakeDownloader:
+        def download(
+            self,
+            request: DownloadRequest,
+            on_progress: ProgressCallback | None = None,
+        ) -> DownloadResult:
+            captured.append(request)
+            return DownloadResult(
+                tracks=(
+                    DownloadedTrack(
+                        title="Env Track",
+                        filepath=request.output_dir / "Env Track.mp3",
+                    ),
+                ),
+                output_dir=request.output_dir,
+            )
+
+    monkeypatch.setattr(cli, "AudioDownloader", FakeDownloader)
+
+    result = runner.invoke(
+        cli.app,
+        ["https://www.youtube.com/watch?v=abc123"],
+        env={
+            "MUSICDOWNLOADER_OUTPUT_DIR": str(tmp_path),
+            "MUSICDOWNLOADER_DEFAULT_QUALITY": "256",
+        },
+    )
+    assert result.exit_code == 0
+    assert len(captured) == 1
+    assert captured[0].output_dir == tmp_path
+    assert captured[0].audio_quality == "256"

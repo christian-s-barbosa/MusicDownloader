@@ -4,17 +4,17 @@ Sistema em Python para baixar áudio de vídeos e playlists do YouTube em `.mp3`
 
 ## Arquitetura
 
-- `src/musicdownloader/core/`: núcleo de domínio independente de interface (validação, consulta de metadados, download/conversão e callbacks tipados de progresso).
+- `src/musicdownloader/core/`: núcleo de domínio independente de interface (configuração, validação, consulta de metadados, download/conversão e callbacks tipados de progresso).
 - `src/musicdownloader/cli.py`: interface de linha de comando construída com `Typer` e `Rich`.
 - `tests/`: testes unitários offline com `pytest`.
 
-## Requisitos
+## Requisitos (Execução Local)
 
 - Python `>=3.14`
 - [`uv`](https://docs.astral.sh/uv/)
 - `ffmpeg` disponível no `PATH`
 
-## Uso (CLI)
+## Uso Local (CLI)
 
 ```powershell
 # Consultar metadados sem baixar
@@ -29,6 +29,31 @@ uv run musicdownloader "https://www.youtube.com/watch?v=JkRKT6T0QLg" -o "downloa
 # Baixar uma playlist inteira
 uv run musicdownloader "https://www.youtube.com/playlist?list=..." --playlist
 ```
+
+## Uso com Docker
+
+A imagem Docker já inclui **Python 3.14**, **`ffmpeg`** e **Deno** (runtime JS para o `yt-dlp`), executando com usuário não-root e montando `./downloads` do host em `/downloads`.
+
+```powershell
+# Construir a imagem
+docker compose build
+
+# Consultar metadados sem baixar
+docker compose run --rm cli "https://www.youtube.com/watch?v=JkRKT6T0QLg" --info
+
+# Baixar MP3 direto para ./downloads na sua máquina
+docker compose run --rm cli "https://www.youtube.com/watch?v=JkRKT6T0QLg"
+
+# Baixar playlist em 320 kbps
+docker compose run --rm cli "https://www.youtube.com/playlist?list=..." --playlist -q 320
+```
+
+### Variáveis de ambiente
+
+| Variável | Padrão local | Padrão Docker | Descrição |
+| :--- | :--- | :--- | :--- |
+| `MUSICDOWNLOADER_OUTPUT_DIR` | `downloads` | `/downloads` | Pasta padrão de saída dos arquivos `.mp3` |
+| `MUSICDOWNLOADER_DEFAULT_QUALITY` | `192` | `192` | Qualidade padrão de áudio (`128`, `192`, `256`, `320`) |
 
 ## Desenvolvimento e Testes
 

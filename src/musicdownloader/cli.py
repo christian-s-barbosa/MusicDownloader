@@ -24,6 +24,8 @@ from rich.table import Table
 from musicdownloader.core import (
     DEFAULT_AUDIO_QUALITY,
     DEFAULT_OUTPUT_DIR,
+    ENV_DEFAULT_QUALITY,
+    ENV_OUTPUT_DIR,
     AudioDownloader,
     DownloadProgress,
     DownloadRequest,
@@ -148,6 +150,7 @@ def run(
         typer.Option(
             "-o",
             "--output",
+            envvar=ENV_OUTPUT_DIR,
             help="Pasta de destino onde os arquivos .mp3 serão salvos.",
         ),
     ] = DEFAULT_OUTPUT_DIR,
@@ -156,6 +159,7 @@ def run(
         typer.Option(
             "-q",
             "--quality",
+            envvar=ENV_DEFAULT_QUALITY,
             help="Qualidade de áudio do MP3 em kbps (128, 192, 256 ou 320).",
         ),
     ] = DEFAULT_AUDIO_QUALITY,
