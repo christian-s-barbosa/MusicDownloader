@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from musicdownloader.web.storage import (
     InvalidMediaPathError,
     MediaFileNotFoundError,
     MediaStorage,
+    sanitize_archive_name,
 )
 from tests.mp3_factory import write_valid_mp3
 
@@ -129,3 +131,49 @@ def test_storage_falls_back_safely_on_corrupted_mp3(tmp_path: Path) -> None:
     assert entry.artist is None
     assert entry.duration_seconds is None
     assert entry.bitrate_kbps is None
+
+
+def test_storage_creates_zip_archive_for_folder_and_selected_paths(tmp_path: Path) -> None:
+    storage = MediaStorage(tmp_path)
+    write_valid_mp3(tmp_path / "Solo.mp3", duration_seconds=1.0, title="Solo")
+    write_valid_mp3(tmp_path / "Rock Mix" / "01 - A.mp3", duration_seconds=1.0, title="A")
+    write_valid_mp3(tmp_path / "Rock Mix" / "02 - B.mp3", duration_seconds=1.0, title="B")
+
+    # 1. Pasta específica (playlist)
+    folder_name, folder_entries = storage.resolve_folder_files("Rock Mix")
+    assert folder_name == "Rock Mix.zip"
+    zip_path = storage.create_zip_archive(folder_entries)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            assert sorted(zf.namelist()) == ["01 - A.mp3", "02 - B.mp3"]
+            assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
+    finally:
+        zip_path.unlink(missing_ok=True)
+
+    # 2. Seleção explícita deduplicada
+    sel_name, sel_entries = storage.resolve_many_paths(
+        ["Solo.mp3", "Rock Mix/01 - A.mp3", "Solo.mp3"],
+        archive_name="Minha:Seleção/Especial?",
+    )
+    assert sel_name == "Minha_Seleção_Especial.zip"
+    zip_sel = storage.create_zip_archive(sel_entries)
+    try:
+        with zipfile.ZipFile(zip_sel, "r") as zf:
+            assert sorted(zf.namelist()) == ["Rock Mix/01 - A.mp3", "Solo.mp3"]
+    finally:
+        zip_sel.unlink(missing_ok=True)
+
+
+def test_storage_zip_rejects_traversal_and_missing_folders(tmp_path: Path) -> None:
+    storage = MediaStorage(tmp_path)
+    assert sanitize_archive_name("   ") == "musicdownloader.zip"
+
+    with pytest.raises(MediaFileNotFoundError):
+        storage.resolve_folder_files(None)
+
+    tmp_path.mkdir(exist_ok=True)
+    with pytest.raises(InvalidMediaPathError):
+        storage.resolve_folder_files("../fora")
+
+    with pytest.raises(MediaFileNotFoundError):
+        storage.resolve_folder_files("inexistente")

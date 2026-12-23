@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +50,20 @@ class StoredAudioFile:
             size_bytes=self.size_bytes,
             modified_at=self.modified_at,
         )
+
+
+_UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def sanitize_archive_name(raw_name: str | None, *, fallback: str = "musicdownloader") -> str:
+    """Normaliza o nome sugerido para um arquivo .zip garantindo nome seguro."""
+    candidate = (raw_name or "").strip()
+    if candidate.lower().endswith(".zip"):
+        candidate = candidate[:-4].strip()
+    cleaned = _UNSAFE_FILENAME_RE.sub("_", candidate).strip(" ._")
+    if not cleaned:
+        cleaned = fallback
+    return f"{cleaned[:100]}.zip"
 
 
 def _read_mp3_metadata(filepath: Path) -> tuple[str, str | None, int | None, int | None]:
@@ -184,3 +201,92 @@ class MediaStorage:
             parent = parent.parent
 
         return rel_posix
+
+    def resolve_folder_files(self, folder: str | None = None) -> tuple[str, list[tuple[Path, str]]]:
+        """Resolve os arquivos MP3 da biblioteca inteira ou de uma subpasta segura.
+
+        Retorna (nome_arquivo_zip, lista de (caminho_absoluto, caminho_dentro_do_zip)).
+        """
+        if not self._output_dir.exists():
+            raise MediaFileNotFoundError("Nenhum arquivo MP3 disponível para exportação.")
+
+        base = self._output_dir.resolve()
+        cleaned_folder = (folder or "").strip().replace("\\", "/").strip("/")
+
+        if not cleaned_folder:
+            target_root = base
+            archive_name = sanitize_archive_name("musicdownloader-biblioteca")
+        else:
+            if "\x00" in cleaned_folder:
+                raise InvalidMediaPathError("Nome de pasta inválido.")
+            rel_folder = Path(cleaned_folder)
+            if rel_folder.is_absolute() or ".." in rel_folder.parts:
+                raise InvalidMediaPathError("Caminho de pasta não permitido.")
+            target_root = (base / rel_folder).resolve()
+            if not target_root.is_relative_to(base):
+                raise InvalidMediaPathError(
+                    "Acesso fora do diretório de downloads não é permitido."
+                )
+            if not target_root.exists() or not target_root.is_dir():
+                raise MediaFileNotFoundError(f"Pasta não encontrada: '{cleaned_folder}'.")
+            archive_name = sanitize_archive_name(target_root.name)
+
+        pairs: list[tuple[Path, str]] = []
+        for path in sorted(target_root.rglob("*")):
+            if path.is_file() and path.suffix.lower() == ".mp3":
+                arcname = path.relative_to(target_root).as_posix()
+                pairs.append((path, arcname))
+
+        if not pairs:
+            raise MediaFileNotFoundError("Nenhum arquivo MP3 encontrado para exportar em .zip.")
+
+        return archive_name, pairs
+
+    def resolve_many_paths(
+        self,
+        relative_paths: list[str],
+        *,
+        archive_name: str | None = None,
+    ) -> tuple[str, list[tuple[Path, str]]]:
+        """Valida uma lista de caminhos relativos de MP3 e prepara pares para empacotamento .zip."""
+        if not relative_paths:
+            raise InvalidMediaPathError("Informe ao menos um arquivo MP3 para exportar.")
+
+        base = self._output_dir.resolve()
+        seen: set[Path] = set()
+        pairs: list[tuple[Path, str]] = []
+        for raw in relative_paths:
+            resolved = self.resolve_safe_path(raw)
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            pairs.append((resolved, resolved.relative_to(base).as_posix()))
+
+        resolved_name = sanitize_archive_name(
+            archive_name,
+            fallback="musicdownloader-selecao",
+        )
+        return resolved_name, pairs
+
+    def create_zip_archive(self, entries: list[tuple[Path, str]]) -> Path:
+        """Gera um arquivo .zip temporário (ZIP_STORED, sem recompressão) com os MP3s informados."""
+        if not entries:
+            raise MediaFileNotFoundError("Nenhum arquivo MP3 encontrado para exportar em .zip.")
+
+        tmp = tempfile.NamedTemporaryFile(
+            prefix="musicdownloader-",
+            suffix=".zip",
+            delete=False,
+        )
+        tmp_path = Path(tmp.name)
+        tmp.close()
+
+        try:
+            with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                for filepath, arcname in entries:
+                    zf.write(filepath, arcname=arcname)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+        return tmp_path

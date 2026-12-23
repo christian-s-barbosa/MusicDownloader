@@ -6,17 +6,22 @@ import asyncio
 import json
 import shutil
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
 from musicdownloader.core.models import DEFAULT_SEARCH_LIMIT
 from musicdownloader.web.jobs import JobManager
 from musicdownloader.web.schemas import (
+    BatchDownloadResponse,
     ClearHistoryResponse,
+    CreateBatchDownloadRequest,
     CreateDownloadRequest,
+    ExportZipRequest,
     HealthResponse,
     InfoRequest,
     JobListResponse,
@@ -44,6 +49,10 @@ def _get_job_manager(request: Request) -> JobManager:
 
 def _get_storage(request: Request) -> MediaStorage:
     return request.app.state.storage
+
+
+def _cleanup_temp_file(path: Path) -> None:
+    path.unlink(missing_ok=True)
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -97,6 +106,20 @@ async def create_download(payload: CreateDownloadRequest, request: Request) -> J
     """Valida a requisição e enfileira o download em background."""
     manager = _get_job_manager(request)
     return manager.enqueue(payload)
+
+
+@router.post(
+    "/downloads/batch",
+    response_model=BatchDownloadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_batch_download(
+    payload: CreateBatchDownloadRequest,
+    request: Request,
+) -> BatchDownloadResponse:
+    """Valida e enfileira múltiplas URLs do YouTube em lote."""
+    manager = _get_job_manager(request)
+    return manager.enqueue_batch(payload)
 
 
 @router.get("/downloads", response_model=JobListResponse)
@@ -235,3 +258,46 @@ async def delete_file(relative_path: str, request: Request) -> Response:
     deleted_path = await asyncio.to_thread(storage.delete_file, relative_path)
     manager.publish_event("files_changed", {"action": "deleted", "relative_path": deleted_path})
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/export/zip")
+async def export_folder_zip(
+    request: Request,
+    folder: str | None = Query(
+        default=None,
+        description="Subpasta de playlist no volume (omita para exportar toda a biblioteca).",
+    ),
+) -> FileResponse:
+    """Empacota e entrega arquivos MP3 da biblioteca ou de uma pasta de playlist em .zip."""
+    storage = _get_storage(request)
+    archive_name, entries = await asyncio.to_thread(storage.resolve_folder_files, folder)
+    zip_path = await asyncio.to_thread(storage.create_zip_archive, entries)
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=archive_name,
+        content_disposition_type="attachment",
+        background=BackgroundTask(_cleanup_temp_file, zip_path),
+    )
+
+
+@router.post("/export/zip")
+async def export_selected_zip(
+    payload: ExportZipRequest,
+    request: Request,
+) -> FileResponse:
+    """Empacota e entrega uma seleção específica de arquivos MP3 em .zip."""
+    storage = _get_storage(request)
+    archive_name, entries = await asyncio.to_thread(
+        storage.resolve_many_paths,
+        payload.relative_paths,
+        archive_name=payload.archive_name,
+    )
+    zip_path = await asyncio.to_thread(storage.create_zip_archive, entries)
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=archive_name,
+        content_disposition_type="attachment",
+        background=BackgroundTask(_cleanup_temp_file, zip_path),
+    )

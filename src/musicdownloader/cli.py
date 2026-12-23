@@ -171,14 +171,93 @@ def _render_download_result(console: Console, result: DownloadResult) -> None:
         )
 
 
+def _load_urls_from_file(batch_file: Path) -> list[str]:
+    """Lê URLs de um arquivo texto ignorando linhas vazias e comentários iniciados por '#'."""
+    if not batch_file.exists() or not batch_file.is_file():
+        raise MusicDownloaderError(f"Arquivo de lote não encontrado: '{batch_file}'.")
+    try:
+        content = batch_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise MusicDownloaderError(f"Não foi possível ler '{batch_file}': {exc}") from exc
+
+    urls: list[str] = []
+    for raw_line in content.splitlines():
+        cleaned = raw_line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        urls.append(cleaned)
+    return urls
+
+
+def _dedupe_preserving_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        cleaned = item.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            unique.append(cleaned)
+    return unique
+
+
+def _download_single_with_progress(
+    console: Console,
+    downloader: AudioDownloader,
+    request: DownloadRequest,
+) -> DownloadResult:
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        transient=True,
+    ) as progress:
+        task_id: TaskID = progress.add_task("[cyan]Preparando download...[/cyan]", total=None)
+
+        def _on_progress(event: DownloadProgress) -> None:
+            description = _format_progress_label(event)
+            if event.status == "downloading":
+                if event.total_bytes and event.total_bytes > 0:
+                    progress.update(
+                        task_id,
+                        description=description,
+                        total=event.total_bytes,
+                        completed=event.downloaded_bytes or 0,
+                    )
+                else:
+                    progress.update(task_id, description=description, total=None)
+            elif event.status in {"finished", "postprocessing"}:
+                total = event.total_bytes or progress.tasks[0].total or 100
+                progress.update(
+                    task_id,
+                    description=description,
+                    total=total,
+                    completed=total,
+                )
+
+        return downloader.download(request, on_progress=_on_progress)
+
+
 @app.command()
 def run(
-    url: Annotated[
-        str,
+    urls: Annotated[
+        list[str] | None,
         typer.Argument(
-            help="URL do vídeo/playlist do YouTube ou termo de busca (com --search/-s)."
+            help="Uma ou mais URLs do YouTube, ou termo de busca (com --search/-s).",
         ),
-    ],
+    ] = None,
+    batch_file: Annotated[
+        Path | None,
+        typer.Option(
+            "-f",
+            "--batch-file",
+            help="Arquivo .txt com uma URL do YouTube por linha (ignora vazias e '#').",
+        ),
+    ] = None,
     output: Annotated[
         Path,
         typer.Option(
@@ -249,7 +328,7 @@ def run(
         ),
     ] = True,
 ) -> None:
-    """Baixa áudio do YouTube em .mp3, consulta metadados (--info) ou busca por texto (--search)."""
+    """Baixa áudio do YouTube em .mp3 (único ou em lote), consulta --info ou busca com --search."""
     console = Console()
     err_console = Console(stderr=True)
     downloader = AudioDownloader()
@@ -258,13 +337,20 @@ def run(
         err_console.print("[bold red]Erro:[/bold red] A opção --pick requer --search (-s).")
         raise typer.Exit(code=1)
 
-    target_url = url
-    effective_playlist = playlist
+    if search and batch_file is not None:
+        err_console.print(
+            "[bold red]Erro:[/bold red] As opções --search (-s) e --batch-file (-f) "
+            "não podem ser usadas juntas."
+        )
+        raise typer.Exit(code=1)
+
+    positional = list(urls or [])
 
     try:
         if search:
+            query_text = " ".join(positional).strip()
             with console.status("[cyan]Buscando vídeos no YouTube...[/cyan]"):
-                search_result = downloader.search(url, limit=limit)
+                search_result = downloader.search(query_text, limit=limit)
 
             if search_result.count == 0:
                 console.print(
@@ -298,68 +384,105 @@ def run(
                 raise typer.Exit(code=1)
 
             chosen = search_result.items[selected_index - 1]
-            target_url = chosen.url
-            effective_playlist = False
             console.print(f"[cyan]Selecionado:[/cyan] {chosen.title}")
-
-        elif info:
-            with console.status("[cyan]Consultando informações no YouTube...[/cyan]"):
-                media = downloader.fetch_info(target_url, allow_playlist=effective_playlist)
-            _render_media_info(console, media)
+            request = DownloadRequest(
+                url=chosen.url,
+                output_dir=output,
+                audio_quality=quality,
+                allow_playlist=False,
+                embed_thumbnail=embed_thumbnail,
+                embed_metadata=embed_metadata,
+            )
+            result = _download_single_with_progress(console, downloader, request)
+            _render_download_result(console, result)
+            if result.succeeded_count == 0 and result.has_failures:
+                raise typer.Exit(code=1)
             return
 
-        request = DownloadRequest(
-            url=target_url,
-            output_dir=output,
-            audio_quality=quality,
-            allow_playlist=effective_playlist,
-            embed_thumbnail=embed_thumbnail,
-            embed_metadata=embed_metadata,
+        collected_urls: list[str] = list(positional)
+        if batch_file is not None:
+            collected_urls.extend(_load_urls_from_file(batch_file))
+        target_urls = _dedupe_preserving_order(collected_urls)
+
+        if not target_urls:
+            err_console.print(
+                "[bold red]Erro:[/bold red] Informe ao menos uma URL do YouTube "
+                "ou um arquivo com --batch-file (-f)."
+            )
+            raise typer.Exit(code=1)
+
+        if len(target_urls) == 1 and batch_file is None:
+            single_url = target_urls[0]
+            if info:
+                with console.status("[cyan]Consultando informações no YouTube...[/cyan]"):
+                    media = downloader.fetch_info(single_url, allow_playlist=playlist)
+                _render_media_info(console, media)
+                return
+
+            request = DownloadRequest(
+                url=single_url,
+                output_dir=output,
+                audio_quality=quality,
+                allow_playlist=playlist,
+                embed_thumbnail=embed_thumbnail,
+                embed_metadata=embed_metadata,
+            )
+            result = _download_single_with_progress(console, downloader, request)
+            _render_download_result(console, result)
+            if result.succeeded_count == 0 and result.has_failures:
+                raise typer.Exit(code=1)
+            return
+
+        # Modo lote (múltiplas URLs ou --batch-file)
+        total = len(target_urls)
+        succeeded_urls = 0
+        failed_items: list[tuple[str, str]] = []
+
+        for idx, item_url in enumerate(target_urls, start=1):
+            console.print(f"[bold cyan][{idx}/{total}][/bold cyan] {item_url}")
+            try:
+                if info:
+                    with console.status("[cyan]Consultando informações no YouTube...[/cyan]"):
+                        media = downloader.fetch_info(item_url, allow_playlist=playlist)
+                    _render_media_info(console, media)
+                    succeeded_urls += 1
+                    continue
+
+                request = DownloadRequest(
+                    url=item_url,
+                    output_dir=output,
+                    audio_quality=quality,
+                    allow_playlist=playlist,
+                    embed_thumbnail=embed_thumbnail,
+                    embed_metadata=embed_metadata,
+                )
+                result = _download_single_with_progress(console, downloader, request)
+                _render_download_result(console, result)
+                if result.succeeded_count > 0 or not result.has_failures:
+                    succeeded_urls += 1
+                else:
+                    failed_items.append((item_url, "Nenhuma faixa baixada."))
+            except MusicDownloaderError as exc:
+                err_console.print(f"[bold red]Erro ({item_url}):[/bold red] {exc}")
+                failed_items.append((item_url, str(exc)))
+
+        summary_lines = [
+            f"[green]✓[/green] Concluídos: {succeeded_urls}/{total}",
+            f"[red]✗[/red] Falhas: {len(failed_items)}/{total}",
+        ]
+        console.print(
+            Panel(
+                "\n".join(summary_lines),
+                title="Resumo do Lote",
+                border_style="green" if not failed_items else "yellow",
+            )
         )
-
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("{task.description}"),
-            BarColumn(),
-            TaskProgressColumn(),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            TimeRemainingColumn(),
-            console=console,
-            transient=True,
-        ) as progress:
-            task_id: TaskID = progress.add_task("[cyan]Preparando download...[/cyan]", total=None)
-
-            def _on_progress(event: DownloadProgress) -> None:
-                description = _format_progress_label(event)
-                if event.status == "downloading":
-                    if event.total_bytes and event.total_bytes > 0:
-                        progress.update(
-                            task_id,
-                            description=description,
-                            total=event.total_bytes,
-                            completed=event.downloaded_bytes or 0,
-                        )
-                    else:
-                        progress.update(task_id, description=description, total=None)
-                elif event.status in {"finished", "postprocessing"}:
-                    total = event.total_bytes or progress.tasks[0].total or 100
-                    progress.update(
-                        task_id,
-                        description=description,
-                        total=total,
-                        completed=total,
-                    )
-
-            result = downloader.download(request, on_progress=_on_progress)
+        if succeeded_urls == 0:
+            raise typer.Exit(code=1)
 
     except MusicDownloaderError as exc:
         err_console.print(f"[bold red]Erro:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
-
-    _render_download_result(console, result)
-    if result.succeeded_count == 0 and result.has_failures:
-        raise typer.Exit(code=1)
 
 
 def main() -> None:

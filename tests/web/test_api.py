@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import shutil
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -655,3 +658,107 @@ def test_action_search_youtube_and_validate_errors(tmp_path: Path) -> None:
         upstream = client.get("/api/search", params={"q": "Easy Lover"})
         assert upstream.status_code == 502
         assert upstream.json()["error_code"] == "download_error"
+
+
+def test_action_batch_download_enqueues_valid_and_reports_rejected(tmp_path: Path) -> None:
+    downloader = FakeAudioDownloader()
+    app = create_app(settings=_make_settings(tmp_path), downloader=downloader)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/downloads/batch",
+            json={
+                "urls": [
+                    "https://www.youtube.com/watch?v=videoOne001",
+                    "# comentário ignorado",
+                    "   ",
+                    "https://vimeo.com/invalida",
+                    "https://youtu.be/videoTwo002",
+                    "https://www.youtube.com/watch?v=videoOne001",  # duplicada
+                ],
+                "audio_quality": "256",
+            },
+        )
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["created_count"] == 2
+        assert body["rejected_count"] == 1
+        assert body["rejected"][0]["url"] == "https://vimeo.com/invalida"
+
+        for job in body["jobs"]:
+            final = _wait_for_job_terminal(client, job["id"])
+            assert final["status"] == "completed"
+            assert final["audio_quality"] == "256"
+
+        # Lote sem nenhuma URL válida -> 422
+        all_bad = client.post(
+            "/api/downloads/batch",
+            json={"urls": ["https://vimeo.com/123", "nao-e-url"]},
+        )
+        assert all_bad.status_code == 422
+        assert all_bad.json()["error_code"] == "invalid_url"
+
+
+def test_action_export_zip_folder_library_selected_and_errors(tmp_path: Path) -> None:
+    downloader = FakeAudioDownloader()
+    app = create_app(settings=_make_settings(tmp_path), downloader=downloader)
+
+    with TestClient(app) as client:
+        # Biblioteca vazia -> 404
+        assert client.get("/api/export/zip").status_code == 404
+
+        # Baixa uma playlist (cria 2 MP3s em "Playlist Teste/") e um vídeo avulso
+        pl_resp = client.post(
+            "/api/downloads",
+            json={
+                "url": "https://www.youtube.com/playlist?list=PLZipDemo",
+                "allow_playlist": True,
+            },
+        )
+        pl_job = _wait_for_job_terminal(client, pl_resp.json()["id"])
+        assert pl_job["status"] == "completed"
+
+        single_resp = client.post(
+            "/api/downloads",
+            json={"url": "https://www.youtube.com/watch?v=JkRKT6T0QLg"},
+        )
+        _wait_for_job_terminal(client, single_resp.json()["id"])
+
+        # 1. GET /api/export/zip?folder=Playlist Teste
+        folder_zip = client.get("/api/export/zip", params={"folder": "Playlist Teste"})
+        assert folder_zip.status_code == 200
+        assert folder_zip.headers["content-type"] == "application/zip"
+        assert "Playlist Teste.zip" in unquote(folder_zip.headers["content-disposition"])
+        with zipfile.ZipFile(io.BytesIO(folder_zip.content), "r") as zf:
+            assert sorted(zf.namelist()) == ["01 - Música Um.mp3", "02 - Música Dois.mp3"]
+
+        # 2. GET /api/export/zip (biblioteca inteira)
+        all_zip = client.get("/api/export/zip")
+        assert all_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(all_zip.content), "r") as zf:
+            assert sorted(zf.namelist()) == [
+                "Easy Lover.mp3",
+                "Playlist Teste/01 - Música Um.mp3",
+                "Playlist Teste/02 - Música Dois.mp3",
+            ]
+
+        # 3. POST /api/export/zip (seleção específica)
+        sel_zip = client.post(
+            "/api/export/zip",
+            json={
+                "relative_paths": ["Easy Lover.mp3", "Playlist Teste/01 - Música Um.mp3"],
+                "archive_name": "Meu Mix",
+            },
+        )
+        assert sel_zip.status_code == 200
+        assert "Meu Mix.zip" in unquote(sel_zip.headers["content-disposition"])
+        with zipfile.ZipFile(io.BytesIO(sel_zip.content), "r") as zf:
+            assert sorted(zf.namelist()) == [
+                "Easy Lover.mp3",
+                "Playlist Teste/01 - Música Um.mp3",
+            ]
+
+        # 4. Path traversal bloqueado -> 400
+        bad_zip = client.get("/api/export/zip", params={"folder": "../segredo"})
+        assert bad_zip.status_code == 400
+        assert bad_zip.json()["error_code"] == "invalid_media_path"

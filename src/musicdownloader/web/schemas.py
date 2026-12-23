@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from musicdownloader.core.models import MediaInfo, SearchResult, SearchResultItem, TrackInfo
 
 JobStatus = Literal["queued", "downloading", "postprocessing", "completed", "failed", "cancelled"]
+MAX_BATCH_URLS: int = 50
 
 
 class InfoRequest(BaseModel):
@@ -120,6 +121,57 @@ class CreateDownloadRequest(BaseModel):
         default=None,
         max_length=240,
         description="Título opcional (ex.: obtido na prévia) para exibição imediata na fila.",
+    )
+
+
+class CreateBatchDownloadRequest(BaseModel):
+    """Payload para enfileirar múltiplas URLs do YouTube de uma só vez."""
+
+    urls: list[str] = Field(
+        ...,
+        min_length=1,
+        description=(
+            "Lista de URLs do YouTube (linhas vazias, comentários '#' e duplicadas são ignorados)."
+        ),
+    )
+    audio_quality: str | None = Field(
+        default=None,
+        description="Qualidade de áudio em kbps (128, 192, 256 ou 320). Padrão do servidor.",
+    )
+    allow_playlist: bool = False
+    embed_thumbnail: bool = True
+    embed_metadata: bool = True
+
+
+class BatchRejectedItem(BaseModel):
+    """Item rejeitado durante a validação de um download em lote."""
+
+    url: str
+    reason: str
+
+
+class BatchDownloadResponse(BaseModel):
+    """Resultado consolidado do enfileiramento de um download em lote."""
+
+    created_count: int
+    rejected_count: int
+    jobs: list[JobResponse]
+    rejected: list[BatchRejectedItem]
+
+
+class ExportZipRequest(BaseModel):
+    """Payload para exportar uma seleção específica de arquivos MP3 em .zip."""
+
+    relative_paths: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=500,
+        description="Caminhos relativos dos arquivos .mp3 dentro do volume.",
+    )
+    archive_name: str | None = Field(
+        default=None,
+        max_length=120,
+        description="Nome sugerido para o arquivo .zip baixado.",
     )
 
 

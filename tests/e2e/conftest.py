@@ -156,17 +156,23 @@ class E2EAudioDownloader(AudioDownloader):
             )
 
         filepath = request.output_dir / self.track_filename
+        resolved_title = self.id3_title
+        if len(self.calls) > 1 and filepath.exists():
+            stem = Path(self.track_filename).stem
+            filepath = request.output_dir / f"{stem} ({len(self.calls)}).mp3"
+            resolved_title = f"{self.id3_title} #{len(self.calls)}"
+
         write_valid_mp3(
             filepath,
             duration_seconds=self.duration_seconds,
-            title=self.id3_title if request.embed_metadata else None,
+            title=resolved_title if request.embed_metadata else None,
             artist=self.id3_artist if request.embed_metadata else None,
         )
 
         return DownloadResult(
             tracks=(
                 DownloadedTrack(
-                    title=self.id3_title,
+                    title=resolved_title,
                     filepath=filepath,
                     uploader=self.id3_artist,
                     duration_seconds=int(round(self.duration_seconds)),
