@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,11 @@ from typing import Any
 import yt_dlp
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
-from musicdownloader.core.exceptions import DownloadError, FfmpegNotFoundError
+from musicdownloader.core.exceptions import (
+    DownloadCancelledError,
+    DownloadError,
+    FfmpegNotFoundError,
+)
 from musicdownloader.core.models import (
     DownloadedTrack,
     DownloadProgress,
@@ -179,6 +184,39 @@ def _parse_postprocessor_event(raw: dict[str, Any]) -> DownloadProgress | None:
     )
 
 
+_PARTIAL_SUFFIXES: tuple[str, ...] = (".part", ".ytdl")
+
+
+def _cleanup_partial_files(tracked_paths: set[Path], output_dir: Path) -> None:
+    """Remove arquivos parciais (.part/.ytdl/temporários) gerados por um download cancelado."""
+    try:
+        base = output_dir.resolve()
+    except OSError:
+        return
+
+    candidates: set[Path] = set()
+    for raw_path in tracked_paths:
+        candidates.add(raw_path)
+        for suffix in _PARTIAL_SUFFIXES:
+            candidates.add(Path(f"{raw_path}{suffix}"))
+
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(base) or not resolved.is_file():
+            continue
+        # Nunca remove arquivos .mp3 já finalizados
+        if resolved.suffix.lower() == ".mp3":
+            continue
+        if resolved.suffix.lower() in _PARTIAL_SUFFIXES or candidate in tracked_paths:
+            try:
+                resolved.unlink()
+            except OSError:
+                pass
+
+
 def _resolve_output_filepath(entry: dict[str, Any], ydl: Any) -> Path:
     requested = entry.get("requested_downloads")
     if isinstance(requested, list) and requested:
@@ -284,29 +322,50 @@ class AudioDownloader:
         self,
         request: DownloadRequest,
         on_progress: ProgressCallback | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
         """Baixa e converte um vídeo ou playlist do YouTube para MP3."""
         clean_url = validate_youtube_url(request.url)
         validated_quality = validate_audio_quality(request.audio_quality)
         ensure_ffmpeg_available()
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelado pelo usuário.")
+
         effective_playlist = request.allow_playlist or is_direct_playlist_url(clean_url)
         request.output_dir.mkdir(parents=True, exist_ok=True)
 
         progress_hooks: list[Callable[[dict[str, Any]], None]] = []
         postprocessor_hooks: list[Callable[[dict[str, Any]], None]] = []
+        tracked_temp_paths: set[Path] = set()
 
-        if on_progress is not None:
+        def _check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelado pelo usuário.")
+
+        def _track_temp_paths(raw: dict[str, Any]) -> None:
+            for key in ("tmpfilename", "filename"):
+                value = raw.get(key)
+                if isinstance(value, str) and value:
+                    tracked_temp_paths.add(Path(value))
+
+        if on_progress is not None or cancel_event is not None:
 
             def _handle_progress(raw: dict[str, Any]) -> None:
-                event = _parse_progress_event(raw)
-                if event is not None:
-                    on_progress(event)
+                _track_temp_paths(raw)
+                _check_cancelled()
+                if on_progress is not None:
+                    event = _parse_progress_event(raw)
+                    if event is not None:
+                        on_progress(event)
 
             def _handle_postprocessor(raw: dict[str, Any]) -> None:
-                event = _parse_postprocessor_event(raw)
-                if event is not None:
-                    on_progress(event)
+                _check_cancelled()
+                if on_progress is not None:
+                    event = _parse_postprocessor_event(raw)
+                    if event is not None:
+                        on_progress(event)
 
             progress_hooks.append(_handle_progress)
             postprocessor_hooks.append(_handle_postprocessor)
@@ -321,7 +380,9 @@ class AudioDownloader:
 
         try:
             with self._create_ydl(opts) as ydl:
+                _check_cancelled()
                 info = ydl.extract_info(clean_url, download=True)
+                _check_cancelled()
                 if not isinstance(info, dict):
                     raise DownloadError("O yt-dlp não retornou dados do download.")
                 return self._build_download_result(
@@ -330,7 +391,13 @@ class AudioDownloader:
                     output_dir=request.output_dir,
                     fallback_url=clean_url,
                 )
+        except DownloadCancelledError:
+            _cleanup_partial_files(tracked_temp_paths, request.output_dir)
+            raise
         except YtDlpDownloadError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                _cleanup_partial_files(tracked_temp_paths, request.output_dir)
+                raise DownloadCancelledError("Download cancelado pelo usuário.") from exc
             raise DownloadError(f"Falha ao baixar áudio do YouTube: {exc}") from exc
 
     def _build_download_result(

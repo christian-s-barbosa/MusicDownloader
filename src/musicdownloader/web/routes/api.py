@@ -102,12 +102,23 @@ async def get_download(job_id: str, request: Request) -> JobResponse:
 
 
 @router.post(
+    "/downloads/{job_id}/cancel",
+    response_model=JobResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def cancel_download(job_id: str, request: Request) -> JobResponse:
+    """Cancela um download na fila ou em andamento."""
+    manager = _get_job_manager(request)
+    return manager.cancel_job(job_id)
+
+
+@router.post(
     "/downloads/{job_id}/retry",
     response_model=JobResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def retry_download(job_id: str, request: Request) -> JobResponse:
-    """Reenfileira um download que falhou anteriormente."""
+    """Reenfileira um download que falhou ou foi cancelado."""
     manager = _get_job_manager(request)
     return manager.retry_job(job_id)
 

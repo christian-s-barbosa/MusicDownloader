@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
-from musicdownloader.core.exceptions import DownloadError
+from musicdownloader.core.exceptions import DownloadCancelledError, DownloadError
 from musicdownloader.core.models import (
     DownloadedTrack,
     DownloadProgress,
@@ -37,11 +37,13 @@ class FakeAudioDownloader(AudioDownloader):
         should_fail: bool = False,
         playlist_partial_failure: bool = False,
         gate: threading.Event | None = None,
+        started_event: threading.Event | None = None,
     ) -> None:
         super().__init__()
         self.should_fail = should_fail
         self.playlist_partial_failure = playlist_partial_failure
         self.gate = gate
+        self.started_event = started_event
         self.calls: list[DownloadRequest] = []
 
     def fetch_info(self, url: str, *, allow_playlist: bool = False) -> MediaInfo:
@@ -93,10 +95,17 @@ class FakeAudioDownloader(AudioDownloader):
         self,
         request: DownloadRequest,
         on_progress: ProgressCallback | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
         self.calls.append(request)
+        if self.started_event is not None:
+            self.started_event.set()
         if self.gate is not None:
             self.gate.wait(timeout=3.0)
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelado pelo usuário.")
 
         if self.should_fail:
             raise DownloadError("Erro simulado no download.")
@@ -195,7 +204,7 @@ def _wait_for_job_terminal(client: TestClient, job_id: str, timeout: float = 3.0
         resp = client.get(f"/api/downloads/{job_id}")
         assert resp.status_code == 200
         data = resp.json()
-        if data["status"] in {"completed", "failed"}:
+        if data["status"] in {"completed", "failed", "cancelled"}:
             return data
         time.sleep(0.05)
     raise AssertionError(f"Job {job_id} não finalizou em {timeout}s")
@@ -543,3 +552,45 @@ def test_action_sse_stream_connects_with_proper_headers(tmp_path: Path) -> None:
                     break
             assert lines[0] == "event: connected"
             assert '"ok"' in lines[1]
+
+
+def test_action_cancel_running_download_and_retry(tmp_path: Path) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    downloader = FakeAudioDownloader(gate=gate, started_event=started)
+    app = create_app(settings=_make_settings(tmp_path), downloader=downloader)
+
+    with TestClient(app) as client:
+        create_resp = client.post(
+            "/api/downloads",
+            json={"url": "https://www.youtube.com/watch?v=JkRKT6T0QLg"},
+        )
+        assert create_resp.status_code == 202
+        job_id = create_resp.json()["id"]
+        assert started.wait(timeout=2.0)
+
+        # Cancela enquanto está em andamento
+        cancel_resp = client.post(f"/api/downloads/{job_id}/cancel")
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["stage"] == "Cancelando..."
+
+        # Libera o worker para concluir o cancelamento
+        gate.set()
+        final_job = _wait_for_job_terminal(client, job_id)
+        assert final_job["status"] == "cancelled"
+        assert final_job["stage"] == "Cancelado"
+
+        # Cancelar novamente job já finalizado -> 409 Conflict
+        again = client.post(f"/api/downloads/{job_id}/cancel")
+        assert again.status_code == 409
+        assert again.json()["error_code"] == "job_conflict"
+
+        # Cancelar job inexistente -> 404 Not Found
+        missing = client.post("/api/downloads/inexistente/cancel")
+        assert missing.status_code == 404
+
+        # Retry a partir de job cancelado -> 202 e conclui com sucesso
+        retry_resp = client.post(f"/api/downloads/{job_id}/retry")
+        assert retry_resp.status_code == 202
+        retried = _wait_for_job_terminal(client, retry_resp.json()["id"])
+        assert retried["status"] == "completed"

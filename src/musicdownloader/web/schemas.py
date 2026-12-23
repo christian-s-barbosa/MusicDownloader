@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from musicdownloader.core.models import MediaInfo, TrackInfo
 
-JobStatus = Literal["queued", "downloading", "postprocessing", "completed", "failed"]
+JobStatus = Literal["queued", "downloading", "postprocessing", "completed", "failed", "cancelled"]
 
 
 class InfoRequest(BaseModel):

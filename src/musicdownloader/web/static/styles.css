@@ -290,6 +290,18 @@ body {
   background: #e11d48;
 }
 
+.btn-cancel {
+  background: var(--danger-soft);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+}
+
+.btn-cancel:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.25);
+  border-color: rgba(244, 63, 94, 0.65);
+  color: #fff;
+}
+
 .btn-sm {
   padding: 6px 10px;
   font-size: 12px;
@@ -652,6 +664,7 @@ body {
 .status-postprocessing { background: var(--amber-soft); color: #fcd34d; }
 .status-completed { background: var(--success-soft); color: #6ee7b7; }
 .status-failed { background: var(--danger-soft); color: #fda4af; }
+.status-cancelled { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
 
 .progress-wrap {
   margin-top: 10px;

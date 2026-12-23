@@ -6,13 +6,13 @@ import asyncio
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
-from musicdownloader.core.exceptions import MusicDownloaderError
+from musicdownloader.core.exceptions import DownloadCancelledError, MusicDownloaderError
 from musicdownloader.core.models import DownloadProgress, DownloadRequest
 from musicdownloader.core.validators import (
     is_direct_playlist_url,
@@ -97,6 +97,8 @@ class JobManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.RLock()
         self._live_metrics: dict[str, _LiveMetrics] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._futures: dict[str, Future[None]] = {}
         self._subscribers: set[asyncio.Queue[SseEvent]] = set()
         self._shutting_down = False
 
@@ -118,14 +120,18 @@ class JobManager:
             self._shutting_down = True
             subscribers = list(self._subscribers)
             self._subscribers.clear()
+            cancel_events = list(self._cancel_events.values())
             executor = self._executor
             self._executor = None
+
+        for event in cancel_events:
+            event.set()
 
         for queue in subscribers:
             self._put_queue_nowait(queue, None)
 
         if executor is not None:
-            executor.shutdown(wait=False, cancel_futures=False)
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def subscribe(self) -> asyncio.Queue[SseEvent]:
         """Registra um novo ouvinte SSE e retorna sua fila assíncrona."""
@@ -246,6 +252,7 @@ class JobManager:
             embed_metadata=payload.embed_metadata,
         )
 
+        cancel_event = threading.Event()
         with self._lock:
             self._live_metrics[job_id] = _LiveMetrics(
                 status="queued",
@@ -253,6 +260,7 @@ class JobManager:
                 stage="Na fila",
                 title=initial_title,
             )
+            self._cancel_events[job_id] = cancel_event
             executor = self._executor
 
         response = self._record_to_response(record)
@@ -263,16 +271,63 @@ class JobManager:
             self._run_job(job_id)
             return self.get_job(job_id)
 
-        executor.submit(self._run_job, job_id)
+        future = executor.submit(self._run_job, job_id)
+        with self._lock:
+            self._futures[job_id] = future
         return response
 
-    def retry_job(self, job_id: str) -> JobResponse:
-        """Cria uma nova tentativa na fila a partir de um job que falhou."""
+    def cancel_job(self, job_id: str) -> JobResponse:
+        """Cancela um download na fila (imediato) ou sinaliza parada limpa se em execução."""
         existing = self._repository.get_job(job_id)
         if existing is None:
             raise JobNotFoundError(f"Download '{job_id}' não encontrado.")
-        if existing.status != "failed":
-            raise JobConflictError("Apenas downloads com status 'failed' podem ser reexecutados.")
+        if existing.status not in {"queued", "downloading", "postprocessing"}:
+            raise JobConflictError("Apenas downloads na fila ou em andamento podem ser cancelados.")
+
+        with self._lock:
+            cancel_event = self._cancel_events.get(job_id)
+            if cancel_event is None:
+                cancel_event = threading.Event()
+                self._cancel_events[job_id] = cancel_event
+            cancel_event.set()
+            future = self._futures.get(job_id)
+
+        # Se ainda não iniciou no pool de threads, cancela imediatamente
+        if future is not None and future.cancel():
+            with self._lock:
+                self._live_metrics.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+                self._futures.pop(job_id, None)
+            cancelled = self._repository.mark_cancelled(job_id)
+            assert cancelled is not None
+            response = cancelled.to_response()
+            self.publish_event("job_cancelled", response.model_dump())
+            return response
+
+        # Se já está em execução, sinaliza feedback imediato até o hook interromper
+        with self._lock:
+            live = self._live_metrics.get(job_id)
+            if live is not None:
+                live.stage = "Cancelando..."
+        updated = self._repository.update_status(
+            job_id,
+            status=existing.status,
+            stage="Cancelando...",
+        )
+        assert updated is not None
+        response = self._record_to_response(updated)
+        self.publish_event("job_progress", response.model_dump())
+        return response
+
+    def retry_job(self, job_id: str) -> JobResponse:
+        """Cria uma nova tentativa na fila a partir de um job falho ou cancelado."""
+        existing = self._repository.get_job(job_id)
+        if existing is None:
+            raise JobNotFoundError(f"Download '{job_id}' não encontrado.")
+        if existing.status not in {"failed", "cancelled"}:
+            raise JobConflictError(
+                "Apenas downloads com status 'failed' ou 'cancelled' podem ser reexecutados."
+            )
 
         title_hint = existing.title if existing.title != existing.url else None
         return self.enqueue(
@@ -304,9 +359,25 @@ class JobManager:
             self.publish_event("jobs_cleared", {"deleted_count": deleted})
         return deleted
 
+    def _finalize_cancelled(self, job_id: str) -> None:
+        with self._lock:
+            self._live_metrics.pop(job_id, None)
+            self._cancel_events.pop(job_id, None)
+            self._futures.pop(job_id, None)
+        cancelled = self._repository.mark_cancelled(job_id)
+        if cancelled is not None:
+            self.publish_event("job_cancelled", cancelled.to_response().model_dump())
+
     def _run_job(self, job_id: str) -> None:
         record = self._repository.get_job(job_id)
         if record is None:
+            return
+
+        with self._lock:
+            cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
+
+        if cancel_event.is_set():
+            self._finalize_cancelled(job_id)
             return
 
         last_sse_ts = 0.0
@@ -333,6 +404,9 @@ class JobManager:
 
         def _on_progress(event: DownloadProgress) -> None:
             nonlocal last_sse_ts, last_db_ts, last_status, last_stage
+
+            if cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelado pelo usuário.")
 
             now = time.monotonic()
             mapped_status: JobStatus = (
@@ -398,10 +472,22 @@ class JobManager:
         )
 
         try:
-            result = self._downloader.download(request, on_progress=_on_progress)
+            result = self._downloader.download(
+                request,
+                on_progress=_on_progress,
+                cancel_event=cancel_event,
+            )
+            if cancel_event.is_set():
+                self._finalize_cancelled(job_id)
+                return
+        except DownloadCancelledError:
+            self._finalize_cancelled(job_id)
+            return
         except MusicDownloaderError as exc:
             with self._lock:
                 self._live_metrics.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+                self._futures.pop(job_id, None)
             failed = self._repository.mark_failed(job_id, error_message=str(exc))
             if failed is not None:
                 self.publish_event("job_failed", failed.to_response().model_dump())
@@ -409,6 +495,8 @@ class JobManager:
         except Exception as exc:  # pragma: no cover - rede de segurança de thread
             with self._lock:
                 self._live_metrics.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+                self._futures.pop(job_id, None)
             failed = self._repository.mark_failed(
                 job_id,
                 error_message=f"Erro inesperado durante o download: {exc}",
@@ -439,6 +527,8 @@ class JobManager:
 
         with self._lock:
             live = self._live_metrics.pop(job_id, None)
+            self._cancel_events.pop(job_id, None)
+            self._futures.pop(job_id, None)
 
         if not tracks_response and failures_response:
             reason = failures_response[0].reason

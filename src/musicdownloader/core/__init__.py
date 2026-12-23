@@ -20,6 +20,7 @@ from musicdownloader.core.downloader import (
     ensure_ffmpeg_available,
 )
 from musicdownloader.core.exceptions import (
+    DownloadCancelledError,
     DownloadError,
     FfmpegNotFoundError,
     InvalidConfigError,
@@ -62,6 +63,7 @@ __all__ = [
     "ENV_MAX_CONCURRENT_DOWNLOADS",
     "ENV_OUTPUT_DIR",
     "ENV_PORT",
+    "DownloadCancelledError",
     "DownloadError",
     "DownloadProgress",
     "DownloadRequest",
