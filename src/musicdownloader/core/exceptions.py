@@ -15,6 +15,10 @@ class InvalidQualityError(MusicDownloaderError):
     """Lançada quando a qualidade de áudio solicitada não é suportada."""
 
 
+class InvalidConfigError(MusicDownloaderError):
+    """Lançada quando uma variável de configuração possui valor inválido."""
+
+
 class FfmpegNotFoundError(MusicDownloaderError):
     """Lançada quando o executável do FFmpeg não está disponível no PATH."""
 

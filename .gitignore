@@ -15,6 +15,10 @@ htmlcov/
 
 # Local media / downloads
 downloads/
+data/
+*.db
+*.db-wal
+*.db-shm
 *.mp3
 *.mp4
 *.m4a

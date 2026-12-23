@@ -27,8 +27,8 @@ COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
 RUN groupadd --system app \
     && useradd --system --gid app --create-home app \
-    && mkdir -p /downloads \
-    && chown app:app /downloads
+    && mkdir -p /downloads /data \
+    && chown app:app /downloads /data
 
 WORKDIR /app
 
@@ -37,11 +37,17 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     MUSICDOWNLOADER_OUTPUT_DIR="/downloads" \
-    MUSICDOWNLOADER_DEFAULT_QUALITY="192"
+    MUSICDOWNLOADER_DB_PATH="/data/musicdownloader.db" \
+    MUSICDOWNLOADER_DEFAULT_QUALITY="192" \
+    MUSICDOWNLOADER_HOST="0.0.0.0" \
+    MUSICDOWNLOADER_PORT="8000" \
+    MUSICDOWNLOADER_MAX_CONCURRENT_DOWNLOADS="2"
 
 USER app
 
-VOLUME ["/downloads"]
+EXPOSE 8000
+
+VOLUME ["/downloads", "/data"]
 
 ENTRYPOINT ["musicdownloader"]
 CMD ["--help"]

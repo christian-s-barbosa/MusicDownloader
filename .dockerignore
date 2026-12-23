@@ -15,6 +15,10 @@ AGENTS.md
 
 # Mídia e downloads locais
 downloads/
+data/
+*.db
+*.db-wal
+*.db-shm
 *.mp3
 *.mp4
 *.m4a

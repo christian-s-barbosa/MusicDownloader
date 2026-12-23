@@ -2,11 +2,14 @@
 
 Sistema em Python para baixar áudio de vídeos e playlists do YouTube em `.mp3` com metadados (título/artista) e capa (thumbnail) embutidos, usando `yt-dlp` e `ffmpeg`.
 
+Disponível como **CLI** (Fase 1) e **Servidor Web Local com interface integrada, SSE e histórico SQLite** (Fase 2), compartilhando o mesmo núcleo de domínio.
+
 ## Arquitetura
 
 - `src/musicdownloader/core/`: núcleo de domínio independente de interface (configuração, validação, consulta de metadados, download/conversão e callbacks tipados de progresso).
 - `src/musicdownloader/cli.py`: interface de linha de comando construída com `Typer` e `Rich`.
-- `tests/`: testes unitários offline com `pytest`.
+- `src/musicdownloader/web/`: servidor web local com `FastAPI`, fila assíncrona (`ThreadPoolExecutor`), progresso em tempo real via SSE (`/api/events`), histórico persistido em SQLite e interface web integrada.
+- `tests/`: testes unitários e de API 100% offline com `pytest`.
 
 ## Requisitos (Execução Local)
 
@@ -14,7 +17,18 @@ Sistema em Python para baixar áudio de vídeos e playlists do YouTube em `.mp3`
 - [`uv`](https://docs.astral.sh/uv/)
 - `ffmpeg` disponível no `PATH`
 
-## Uso Local (CLI)
+## Uso Local
+
+### Servidor Web + Interface (Fase 2)
+
+```powershell
+# Iniciar o servidor em http://127.0.0.1:8000
+uv run musicdownloader-web
+```
+
+Acesse `http://127.0.0.1:8000` no navegador (ou `http://127.0.0.1:8000/docs` para a documentação interativa da API).
+
+### Linha de Comando — CLI (Fase 1)
 
 ```powershell
 # Consultar metadados sem baixar
@@ -32,28 +46,34 @@ uv run musicdownloader "https://www.youtube.com/playlist?list=..." --playlist
 
 ## Uso com Docker
 
-A imagem Docker já inclui **Python 3.14**, **`ffmpeg`** e **Deno** (runtime JS para o `yt-dlp`), executando com usuário não-root e montando `./downloads` do host em `/downloads`.
+A imagem Docker inclui **Python 3.14**, **`ffmpeg`**, **Deno** e **`yt-dlp[default]`** (com `yt-dlp-ejs`), executando com usuário não-root (`app`) e separando o volume de mídia (`/downloads`) do banco SQLite (`/data`).
 
 ```powershell
-# Construir a imagem
-docker compose build
+# Construir a imagem e subir o servidor web em background (http://localhost:8000)
+docker compose up -d --build
 
-# Consultar metadados sem baixar
+# Ver logs do servidor web
+docker compose logs -f web
+
+# Usar a CLI pontualmente no mesmo container/volume
 docker compose run --rm cli "https://www.youtube.com/watch?v=JkRKT6T0QLg" --info
-
-# Baixar MP3 direto para ./downloads na sua máquina
 docker compose run --rm cli "https://www.youtube.com/watch?v=JkRKT6T0QLg"
-
-# Baixar playlist em 320 kbps
-docker compose run --rm cli "https://www.youtube.com/playlist?list=..." --playlist -q 320
 ```
+
+### Compartilhando o volume de MP3 com outros apps
+
+Por padrão, o serviço monta `./downloads` em `/downloads`, mantendo o diretório limpo **somente com arquivos `.mp3`** (o banco SQLite fica isolado no volume `musicdownloader_data` em `/data`). Você também pode apontar `MUSICDOWNLOADER_DOWNLOADS_VOLUME` para outra pasta do host ou para um volume Docker compartilhado.
 
 ### Variáveis de ambiente
 
 | Variável | Padrão local | Padrão Docker | Descrição |
 | :--- | :--- | :--- | :--- |
-| `MUSICDOWNLOADER_OUTPUT_DIR` | `downloads` | `/downloads` | Pasta padrão de saída dos arquivos `.mp3` |
-| `MUSICDOWNLOADER_DEFAULT_QUALITY` | `192` | `192` | Qualidade padrão de áudio (`128`, `192`, `256`, `320`) |
+| `MUSICDOWNLOADER_OUTPUT_DIR` | `downloads` | `/downloads` | Pasta de saída dos arquivos `.mp3` |
+| `MUSICDOWNLOADER_DB_PATH` | `data/musicdownloader.db` | `/data/musicdownloader.db` | Caminho do banco SQLite de histórico da fila |
+| `MUSICDOWNLOADER_DEFAULT_QUALITY` | `192` | `192` | Qualidade padrão (`128`, `192`, `256`, `320`) |
+| `MUSICDOWNLOADER_HOST` | `127.0.0.1` | `0.0.0.0` | Endereço de bind do servidor web |
+| `MUSICDOWNLOADER_PORT` | `8000` | `8000` | Porta HTTP do servidor web |
+| `MUSICDOWNLOADER_MAX_CONCURRENT_DOWNLOADS` | `2` | `2` | Limite de downloads simultâneos (`1` a `8`) |
 
 ## Desenvolvimento e Testes
 

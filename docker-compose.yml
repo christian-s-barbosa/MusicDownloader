@@ -1,5 +1,40 @@
 services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: musicdownloader:latest
+    entrypoint: ["musicdownloader-web"]
+    ports:
+      - "${MUSICDOWNLOADER_PORT:-8000}:8000"
+    environment:
+      MUSICDOWNLOADER_OUTPUT_DIR: /downloads
+      MUSICDOWNLOADER_DB_PATH: /data/musicdownloader.db
+      MUSICDOWNLOADER_DEFAULT_QUALITY: "192"
+      MUSICDOWNLOADER_HOST: "0.0.0.0"
+      MUSICDOWNLOADER_PORT: "8000"
+      MUSICDOWNLOADER_MAX_CONCURRENT_DOWNLOADS: "2"
+    volumes:
+      # Volume limpo apenas com arquivos .mp3 (compartilhável com outros apps/containers)
+      - ${MUSICDOWNLOADER_DOWNLOADS_VOLUME:-./downloads}:/downloads
+      # Volume separado para o banco SQLite de histórico dos jobs
+      - musicdownloader_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
   cli:
+    profiles: ["cli"]
     build:
       context: .
       dockerfile: Dockerfile
@@ -8,8 +43,11 @@ services:
       MUSICDOWNLOADER_OUTPUT_DIR: /downloads
       MUSICDOWNLOADER_DEFAULT_QUALITY: "192"
     volumes:
-      - ./downloads:/downloads
-    # Uso:
+      - ${MUSICDOWNLOADER_DOWNLOADS_VOLUME:-./downloads}:/downloads
+    # Uso pontual via CLI:
     #   docker compose run --rm cli "https://www.youtube.com/watch?v=..."
     #   docker compose run --rm cli "https://www.youtube.com/watch?v=..." --info
     #   docker compose run --rm cli "https://www.youtube.com/playlist?list=..." --playlist -q 320
+
+volumes:
+  musicdownloader_data:

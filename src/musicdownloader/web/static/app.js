@@ -1,0 +1,850 @@
+(() => {
+  "use strict";
+
+  const ACTIVE_STATUSES = new Set(["queued", "downloading", "postprocessing"]);
+
+  const state = {
+    jobs: [],
+    files: [],
+    outputDir: "downloads",
+    totalSizeBytes: 0,
+    selectedQuality: "192",
+    currentFilter: "all",
+    previewUrl: null,
+    previewTitle: null,
+    currentFile: null,
+    pendingDeletePath: null,
+    eventSource: null,
+    hasConnectedOnce: false,
+  };
+
+  // Referências DOM
+  const urlInput = document.getElementById("urlInput");
+  const clearInputBtn = document.getElementById("clearInputBtn");
+  const inspectBtn = document.getElementById("inspectBtn");
+  const submitBtn = document.getElementById("submitBtn");
+  const downloadForm = document.getElementById("downloadForm");
+  const playlistToggle = document.getElementById("playlistToggle");
+  const thumbToggle = document.getElementById("thumbToggle");
+  const metaToggle = document.getElementById("metaToggle");
+  const formError = document.getElementById("formError");
+  const formErrorText = document.getElementById("formErrorText");
+  const previewBox = document.getElementById("previewBox");
+  const previewArt = document.getElementById("previewArt");
+  const previewTitle = document.getElementById("previewTitle");
+  const previewSub = document.getElementById("previewSub");
+  const previewTracks = document.getElementById("previewTracks");
+  const jobsList = document.getElementById("jobsList");
+  const filesList = document.getElementById("filesList");
+  const fileSearch = document.getElementById("fileSearch");
+  const jobsCount = document.getElementById("jobsCount");
+  const filesCount = document.getElementById("filesCount");
+  const volumeStatsPill = document.getElementById("volumeStatsPill");
+  const destinationHint = document.getElementById("destinationHint");
+  const sseDot = document.getElementById("sseDot");
+  const sseLabel = document.getElementById("sseLabel");
+  const ffmpegDot = document.getElementById("ffmpegDot");
+  const ffmpegLabel = document.getElementById("ffmpegLabel");
+
+  // Player DOM
+  const audioEl = document.getElementById("audioElement");
+  const playerBar = document.getElementById("playerBar");
+  const playerTitle = document.getElementById("playerTitle");
+  const playerArtist = document.getElementById("playerArtist");
+  const playerToggleBtn = document.getElementById("playerToggleBtn");
+  const playerSeek = document.getElementById("playerSeek");
+  const playerTime = document.getElementById("playerTime");
+  const playerDownloadLink = document.getElementById("playerDownloadLink");
+
+  // Modal DOM
+  const deleteModal = document.getElementById("deleteModal");
+  const deleteModalPath = document.getElementById("deleteModalPath");
+  const confirmDeleteBtn = document.getElementById("confirmDeleteBtn");
+
+  // Utilitários
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function encodeRelativePath(relativePath) {
+    return relativePath
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+  }
+
+  function formatDuration(seconds) {
+    if (seconds == null || Number.isNaN(seconds) || seconds < 0) return "—";
+    const total = Math.floor(seconds);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function formatBytes(bytes) {
+    if (bytes == null || bytes < 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KB", "MB", "GB"];
+    let value = bytes / 1024;
+    let unitIndex = 0;
+    while (value >= 1024 && unitIndex < units.length - 1) {
+      value /= 1024;
+      unitIndex += 1;
+    }
+    return `${value.toFixed(1).replace(".", ",")} ${units[unitIndex]}`;
+  }
+
+  function formatSpeed(bytesPerSec) {
+    if (!bytesPerSec || bytesPerSec <= 0) return null;
+    return `${formatBytes(bytesPerSec)}/s`;
+  }
+
+  function formatRelativeTime(isoString) {
+    if (!isoString) return "";
+    const parsed = new Date(isoString);
+    if (Number.isNaN(parsed.getTime())) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+    if (diffSec < 30) return "agora";
+    if (diffSec < 3600) return `há ${Math.floor(diffSec / 60)} min`;
+    if (diffSec < 86400) return `há ${Math.floor(diffSec / 3600)} h`;
+    return parsed.toLocaleDateString("pt-BR");
+  }
+
+  function showToast(message, type = "ok") {
+    const container = document.getElementById("toastContainer");
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    container.appendChild(el);
+    window.setTimeout(() => el.remove(), 3800);
+  }
+
+  function showFormError(message) {
+    urlInput.classList.add("invalid");
+    formErrorText.textContent = message;
+    formError.classList.add("visible");
+  }
+
+  function clearFormError() {
+    urlInput.classList.remove("invalid");
+    formError.classList.remove("visible");
+  }
+
+  function setSelectedQuality(quality) {
+    state.selectedQuality = quality;
+    document.querySelectorAll("#qualityGroup button").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.q === quality);
+    });
+  }
+
+  async function apiRequest(url, options = {}) {
+    const response = await fetch(url, {
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+
+    if (response.status === 204) {
+      return null;
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      const detail =
+        (data && typeof data.detail === "string" && data.detail) ||
+        `Erro HTTP ${response.status} ao comunicar com o servidor.`;
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  // Renderização: Jobs
+  function upsertJob(job) {
+    const idx = state.jobs.findIndex((item) => item.id === job.id);
+    if (idx >= 0) {
+      state.jobs[idx] = job;
+    } else {
+      state.jobs.unshift(job);
+    }
+    renderJobs();
+  }
+
+  function renderJobs() {
+    const activeCount = state.jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).length;
+    jobsCount.textContent = activeCount
+      ? `${state.jobs.length} • ${activeCount} ativo(s)`
+      : String(state.jobs.length);
+    document.getElementById("tabJobsBtn").textContent = `Fila & Histórico (${state.jobs.length})`;
+
+    const filtered = state.jobs.filter((job) => {
+      if (state.currentFilter === "active") return ACTIVE_STATUSES.has(job.status);
+      if (state.currentFilter === "completed") return job.status === "completed";
+      if (state.currentFilter === "failed") return job.status === "failed";
+      return true;
+    });
+
+    if (!filtered.length) {
+      jobsList.innerHTML = `
+        <div class="empty-state">
+          <strong>Nenhum download neste filtro</strong>
+          Cole uma URL do YouTube acima para iniciar uma conversão em MP3.
+        </div>`;
+      return;
+    }
+
+    jobsList.innerHTML = filtered
+      .map((job) => {
+        const isActive = ACTIVE_STATUSES.has(job.status);
+        const badgeText =
+          {
+            queued: "Na fila",
+            downloading: "Baixando",
+            postprocessing: "Processando",
+            completed: "Concluído",
+            failed: "Falhou",
+          }[job.status] || job.status;
+
+        const pct = Math.max(0, Math.min(100, Math.round(job.percent || 0)));
+        const speedText = formatSpeed(job.speed_bytes_per_sec);
+        const etaText = job.eta_seconds != null ? formatDuration(job.eta_seconds) : null;
+        const statsParts = [`${pct}%`];
+        if (speedText) statsParts.push(speedText);
+        if (etaText && etaText !== "—") statsParts.push(`ETA ${etaText}`);
+
+        const progressHtml = isActive
+          ? `
+          <div class="progress-wrap">
+            <div class="progress-track">
+              <div class="progress-fill ${job.status === "postprocessing" ? "post" : ""}" style="width:${pct}%"></div>
+            </div>
+            <div class="progress-stats">
+              <span>${escapeHtml(job.stage || "Processando...")}</span>
+              <span class="mono">${escapeHtml(statsParts.join(" • "))}</span>
+            </div>
+          </div>`
+          : "";
+
+        const errorHtml = job.error_message
+          ? `<div class="job-error-box">${escapeHtml(job.error_message)}</div>`
+          : "";
+
+        const partialHtml =
+          job.failures && job.failures.length
+            ? `
+          <details class="partial-warn">
+            <summary>${job.tracks.length} faixa(s) salva(s) • ${job.failures.length} falha(s)</summary>
+            <ul>
+              ${job.failures
+                .map(
+                  (f) =>
+                    `<li><strong>${escapeHtml(f.title)}:</strong> ${escapeHtml(f.reason)}</li>`,
+                )
+                .join("")}
+            </ul>
+          </details>`
+            : "";
+
+        const firstTrack = job.tracks && job.tracks.length ? job.tracks[0] : null;
+        const pathLabel = firstTrack
+          ? job.tracks.length > 1
+            ? `${job.tracks.length} arquivos salvos em ${state.outputDir}`
+            : `${state.outputDir}/${firstTrack.relative_path}`
+          : job.url;
+
+        return `
+          <article class="job-item ${isActive ? "active" : ""} ${job.status === "failed" ? "failed" : ""}">
+            <div class="job-head">
+              <div class="job-head-info">
+                <div class="job-title">${escapeHtml(job.title)}</div>
+                <div class="job-meta">
+                  <span class="mini-tag mono">${escapeHtml(job.audio_quality)} kbps</span>
+                  ${job.allow_playlist ? `<span class="mini-tag">Playlist</span>` : ""}
+                  ${job.embed_thumbnail ? `<span class="mini-tag">Capa</span>` : ""}
+                  ${job.embed_metadata ? `<span class="mini-tag">ID3</span>` : ""}
+                  <span>• ${escapeHtml(formatRelativeTime(job.created_at))}</span>
+                </div>
+              </div>
+              <span class="status-badge status-${escapeHtml(job.status)}">${escapeHtml(badgeText)}</span>
+            </div>
+
+            ${progressHtml}
+            ${errorHtml}
+            ${partialHtml}
+
+            <div class="job-footer">
+              <span class="path-hint" title="${escapeHtml(pathLabel)}">${escapeHtml(pathLabel)}</span>
+              <div class="job-actions">
+                ${
+                  job.status === "completed" && firstTrack
+                    ? `<button type="button" class="btn btn-secondary btn-sm" data-action="play-path" data-path="${escapeHtml(firstTrack.relative_path)}">▶ Ouvir</button>`
+                    : ""
+                }
+                ${
+                  job.status === "failed"
+                    ? `<button type="button" class="btn btn-primary btn-sm" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">↻ Tentar novamente</button>`
+                    : ""
+                }
+                ${
+                  !isActive
+                    ? `<button type="button" class="icon-btn danger" title="Remover do histórico" data-action="delete-job" data-job-id="${escapeHtml(job.id)}">✕</button>`
+                    : ""
+                }
+              </div>
+            </div>
+          </article>`;
+      })
+      .join("");
+  }
+
+  // Renderização: Biblioteca (/downloads)
+  function renderFiles() {
+    const query = fileSearch.value.trim().toLowerCase();
+    const filtered = state.files.filter((file) => {
+      if (!query) return true;
+      return (
+        file.title.toLowerCase().includes(query) ||
+        (file.artist || "").toLowerCase().includes(query) ||
+        file.folder.toLowerCase().includes(query) ||
+        file.filename.toLowerCase().includes(query)
+      );
+    });
+
+    filesCount.textContent = String(state.files.length);
+    document.getElementById("tabFilesBtn").textContent = `Biblioteca (${state.files.length})`;
+    volumeStatsPill.textContent = `${state.outputDir} • ${state.files.length} MP3 • ${formatBytes(state.totalSizeBytes)}`;
+
+    if (!filtered.length) {
+      filesList.innerHTML = `
+        <div class="empty-state">
+          <strong>${state.files.length ? "Nenhum arquivo corresponde à busca" : "Volume de downloads vazio"}</strong>
+          ${
+            state.files.length
+              ? "Tente outro termo de pesquisa."
+              : "Os arquivos MP3 baixados aparecerão aqui e ficarão disponíveis no volume compartilhado."
+          }
+        </div>`;
+      return;
+    }
+
+    filesList.innerHTML = filtered
+      .map((file) => {
+        const isCurrent =
+          state.currentFile && state.currentFile.relative_path === file.relative_path;
+        const isPlaying = isCurrent && !audioEl.paused;
+        const downloadHref = `/api/files/${encodeRelativePath(file.relative_path)}?download=1`;
+        const techMeta = [
+          formatDuration(file.duration_seconds),
+          file.bitrate_kbps ? `${file.bitrate_kbps}k` : null,
+          formatBytes(file.size_bytes),
+        ]
+          .filter(Boolean)
+          .join(" • ");
+
+        return `
+          <div class="file-item ${isCurrent ? "playing" : ""}">
+            <button
+              type="button"
+              class="icon-btn play ${isPlaying ? "active" : ""}"
+              data-action="play-path"
+              data-path="${escapeHtml(file.relative_path)}"
+              title="${isPlaying ? "Pausar" : "Ouvir"}"
+            >${isPlaying ? "⏸" : "▶"}</button>
+            <div class="file-info">
+              <div class="file-title" title="${escapeHtml(file.title)}">${escapeHtml(file.title)}</div>
+              <div class="file-sub">
+                <span>${escapeHtml(file.artist || "Artista desconhecido")}</span>
+                ${file.folder ? `<span class="folder-tag">📁 ${escapeHtml(file.folder)}</span>` : ""}
+                <span class="mono">${escapeHtml(techMeta)}</span>
+              </div>
+            </div>
+            <div class="file-actions">
+              <a class="icon-btn" href="${downloadHref}" download title="Baixar MP3">⬇</a>
+              <button
+                type="button"
+                class="icon-btn danger"
+                data-action="ask-delete-file"
+                data-path="${escapeHtml(file.relative_path)}"
+                title="Excluir do volume"
+              >🗑</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // Player de Áudio real (<audio>)
+  function playByRelativePath(relativePath) {
+    const file = state.files.find((item) => item.relative_path === relativePath) || {
+      relative_path: relativePath,
+      title: relativePath.split("/").pop().replace(/\.mp3$/i, ""),
+      artist: null,
+    };
+
+    if (state.currentFile && state.currentFile.relative_path === file.relative_path) {
+      if (audioEl.paused) {
+        audioEl.play().catch(() => showToast("Não foi possível reproduzir o áudio.", "danger"));
+      } else {
+        audioEl.pause();
+      }
+      return;
+    }
+
+    state.currentFile = file;
+    const streamUrl = `/api/files/${encodeRelativePath(file.relative_path)}`;
+    audioEl.src = streamUrl;
+    audioEl.load();
+
+    playerBar.classList.add("visible");
+    playerTitle.textContent = file.title;
+    playerArtist.textContent = `${file.artist || "MP3"} • ${file.relative_path}`;
+    playerDownloadLink.href = `${streamUrl}?download=1`;
+    playerSeek.value = 0;
+    playerTime.textContent = "00:00 / 00:00";
+
+    audioEl.play().catch(() => showToast("Não foi possível iniciar a reprodução.", "danger"));
+    renderFiles();
+  }
+
+  audioEl.addEventListener("play", () => {
+    playerToggleBtn.textContent = "⏸";
+    renderFiles();
+  });
+
+  audioEl.addEventListener("pause", () => {
+    playerToggleBtn.textContent = "▶";
+    renderFiles();
+  });
+
+  audioEl.addEventListener("loadedmetadata", () => {
+    if (Number.isFinite(audioEl.duration)) {
+      playerSeek.max = audioEl.duration;
+      playerTime.textContent = `${formatDuration(audioEl.currentTime)} / ${formatDuration(audioEl.duration)}`;
+    }
+  });
+
+  audioEl.addEventListener("timeupdate", () => {
+    if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+      playerSeek.max = audioEl.duration;
+      playerSeek.value = audioEl.currentTime;
+      playerTime.textContent = `${formatDuration(audioEl.currentTime)} / ${formatDuration(audioEl.duration)}`;
+    }
+  });
+
+  audioEl.addEventListener("ended", () => {
+    playerToggleBtn.textContent = "▶";
+    renderFiles();
+  });
+
+  playerToggleBtn.addEventListener("click", () => {
+    if (!state.currentFile) return;
+    if (audioEl.paused) {
+      audioEl.play().catch(() => {});
+    } else {
+      audioEl.pause();
+    }
+  });
+
+  playerSeek.addEventListener("input", () => {
+    if (Number.isFinite(audioEl.duration)) {
+      audioEl.currentTime = Number(playerSeek.value);
+    }
+  });
+
+  document.getElementById("playerCloseBtn").addEventListener("click", () => {
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    audioEl.load();
+    state.currentFile = null;
+    playerBar.classList.remove("visible");
+    renderFiles();
+  });
+
+  // Consultas à API
+  async function loadHealth() {
+    try {
+      const data = await apiRequest("/api/health");
+      state.outputDir = data.output_dir;
+      destinationHint.textContent = `Destino: ${data.output_dir}`;
+      setSelectedQuality(data.default_quality || "192");
+
+      if (data.ffmpeg_available) {
+        ffmpegDot.className = "dot";
+        ffmpegLabel.textContent = "FFmpeg pronto";
+      } else {
+        ffmpegDot.className = "dot error";
+        ffmpegLabel.textContent = "FFmpeg ausente";
+      }
+    } catch {
+      ffmpegDot.className = "dot error";
+      ffmpegLabel.textContent = "Servidor offline";
+    }
+  }
+
+  async function loadJobs() {
+    try {
+      const data = await apiRequest("/api/downloads");
+      state.jobs = data.jobs || [];
+      renderJobs();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async function loadFiles() {
+    try {
+      const data = await apiRequest("/api/files");
+      state.outputDir = data.output_dir;
+      state.totalSizeBytes = data.total_size_bytes || 0;
+      state.files = data.files || [];
+      renderFiles();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  // SSE em tempo real
+  function connectSse() {
+    if (state.eventSource) {
+      state.eventSource.close();
+    }
+
+    const es = new EventSource("/api/events");
+    state.eventSource = es;
+
+    es.addEventListener("connected", () => {
+      sseDot.className = "dot";
+      sseLabel.textContent = "SSE conectado";
+      if (state.hasConnectedOnce) {
+        loadJobs();
+        loadFiles();
+      }
+      state.hasConnectedOnce = true;
+    });
+
+    es.onopen = () => {
+      sseDot.className = "dot";
+      sseLabel.textContent = "SSE conectado";
+    };
+
+    es.onerror = () => {
+      sseDot.className = "dot warn";
+      sseLabel.textContent = "Reconectando SSE...";
+    };
+
+    es.addEventListener("job_created", (event) => {
+      upsertJob(JSON.parse(event.data));
+    });
+
+    es.addEventListener("job_progress", (event) => {
+      upsertJob(JSON.parse(event.data));
+    });
+
+    es.addEventListener("job_completed", (event) => {
+      const job = JSON.parse(event.data);
+      upsertJob(job);
+      loadFiles();
+      showToast(`Download concluído: ${job.title}`);
+    });
+
+    es.addEventListener("job_failed", (event) => {
+      const job = JSON.parse(event.data);
+      upsertJob(job);
+      showToast(`Falha no download: ${job.title}`, "danger");
+    });
+
+    es.addEventListener("job_deleted", (event) => {
+      const payload = JSON.parse(event.data);
+      state.jobs = state.jobs.filter((item) => item.id !== payload.id);
+      renderJobs();
+    });
+
+    es.addEventListener("jobs_cleared", () => {
+      state.jobs = state.jobs.filter((item) => ACTIVE_STATUSES.has(item.status));
+      renderJobs();
+    });
+
+    es.addEventListener("files_changed", () => {
+      loadFiles();
+    });
+  }
+
+  // Formulário: Consultar e Baixar
+  async function handleInspect() {
+    const rawUrl = urlInput.value.trim();
+    if (!rawUrl) {
+      showFormError("Informe uma URL do YouTube para consultar.");
+      return;
+    }
+
+    clearFormError();
+    inspectBtn.disabled = true;
+    inspectBtn.textContent = "Consultando...";
+
+    try {
+      const media = await apiRequest("/api/info", {
+        method: "POST",
+        body: JSON.stringify({
+          url: rawUrl,
+          allow_playlist: playlistToggle.checked,
+        }),
+      });
+
+      state.previewUrl = rawUrl;
+      state.previewTitle = media.title;
+      previewBox.classList.add("visible");
+
+      if (media.is_playlist) {
+        previewArt.textContent = "📀";
+        previewTitle.textContent = `${media.title} (Playlist)`;
+        previewSub.innerHTML = [
+          `<span>Canal: ${escapeHtml(media.uploader || "Desconhecido")}</span>`,
+          `<span>• ${media.track_count} faixa(s)</span>`,
+          `<span>• Duração total: ${escapeHtml(formatDuration(media.duration_seconds))}</span>`,
+        ].join("");
+        previewTracks.innerHTML = media.tracks
+          .map(
+            (track, index) => `
+            <div class="preview-track-row">
+              <span class="mono" style="color:var(--text-dim)">${String(index + 1).padStart(2, "0")}</span>
+              <span>${escapeHtml(track.title)}</span>
+              <span class="mono" style="color:var(--text-muted)">${escapeHtml(formatDuration(track.duration_seconds))}</span>
+            </div>`,
+          )
+          .join("");
+      } else {
+        previewArt.textContent = "🎵";
+        previewTitle.textContent = media.title;
+        previewSub.innerHTML = [
+          `<span>Canal: ${escapeHtml(media.uploader || "Desconhecido")}</span>`,
+          `<span>• Duração: ${escapeHtml(formatDuration(media.duration_seconds))}</span>`,
+          `<span>• Saída: MP3 ${escapeHtml(state.selectedQuality)} kbps</span>`,
+        ].join("");
+        previewTracks.innerHTML = "";
+      }
+    } catch (err) {
+      previewBox.classList.remove("visible");
+      showFormError(err.message);
+    } finally {
+      inspectBtn.disabled = false;
+      inspectBtn.textContent = "Consultar";
+    }
+  }
+
+  async function handleSubmitDownload() {
+    const rawUrl = urlInput.value.trim();
+    if (!rawUrl) {
+      showFormError("Informe uma URL do YouTube para baixar.");
+      return;
+    }
+
+    clearFormError();
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Enfileirando...";
+
+    try {
+      const titleHint =
+        previewBox.classList.contains("visible") && state.previewUrl === rawUrl
+          ? state.previewTitle
+          : null;
+
+      const job = await apiRequest("/api/downloads", {
+        method: "POST",
+        body: JSON.stringify({
+          url: rawUrl,
+          audio_quality: state.selectedQuality,
+          allow_playlist: playlistToggle.checked,
+          embed_thumbnail: thumbToggle.checked,
+          embed_metadata: metaToggle.checked,
+          title_hint: titleHint,
+        }),
+      });
+
+      upsertJob(job);
+      previewBox.classList.remove("visible");
+      urlInput.value = "";
+      clearInputBtn.classList.remove("visible");
+      showToast("Download adicionado à fila");
+    } catch (err) {
+      showFormError(err.message);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Baixar MP3";
+    }
+  }
+
+  // Event Listeners
+  urlInput.addEventListener("input", () => {
+    clearInputBtn.classList.toggle("visible", Boolean(urlInput.value));
+    clearFormError();
+  });
+
+  clearInputBtn.addEventListener("click", () => {
+    urlInput.value = "";
+    clearInputBtn.classList.remove("visible");
+    clearFormError();
+    previewBox.classList.remove("visible");
+    urlInput.focus();
+  });
+
+  document.getElementById("closeErrorBtn").addEventListener("click", clearFormError);
+  document.getElementById("closePreviewBtn").addEventListener("click", () => {
+    previewBox.classList.remove("visible");
+  });
+
+  document.querySelectorAll("#qualityGroup button").forEach((btn) => {
+    btn.addEventListener("click", () => setSelectedQuality(btn.dataset.q));
+  });
+
+  inspectBtn.addEventListener("click", handleInspect);
+  document.getElementById("previewDownloadBtn").addEventListener("click", handleSubmitDownload);
+  downloadForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    handleSubmitDownload();
+  });
+
+  document.querySelectorAll("#jobFilters .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document
+        .querySelectorAll("#jobFilters .filter-pill")
+        .forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.currentFilter = btn.dataset.filter;
+      renderJobs();
+    });
+  });
+
+  fileSearch.addEventListener("input", renderFiles);
+
+  document.getElementById("clearDoneBtn").addEventListener("click", async () => {
+    try {
+      const res = await apiRequest("/api/downloads", { method: "DELETE" });
+      state.jobs = state.jobs.filter((job) => ACTIVE_STATUSES.has(job.status));
+      renderJobs();
+      showToast(
+        res.deleted_count
+          ? `${res.deleted_count} registro(s) removido(s) do histórico`
+          : "Nenhum registro finalizado para limpar",
+      );
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  });
+
+  document.getElementById("refreshFilesBtn").addEventListener("click", async () => {
+    await loadFiles();
+    showToast("Lista de arquivos atualizada");
+  });
+
+  // Event delegation para lista de jobs
+  jobsList.addEventListener("click", async (event) => {
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+
+    if (action === "play-path") {
+      playByRelativePath(target.dataset.path);
+    } else if (action === "retry-job") {
+      const jobId = target.dataset.jobId;
+      try {
+        const retried = await apiRequest(`/api/downloads/${encodeURIComponent(jobId)}/retry`, {
+          method: "POST",
+        });
+        upsertJob(retried);
+        showToast("Download reenfileirado");
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    } else if (action === "delete-job") {
+      const jobId = target.dataset.jobId;
+      try {
+        await apiRequest(`/api/downloads/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+        state.jobs = state.jobs.filter((item) => item.id !== jobId);
+        renderJobs();
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    }
+  });
+
+  // Event delegation para biblioteca de arquivos
+  filesList.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+
+    if (action === "play-path") {
+      playByRelativePath(target.dataset.path);
+    } else if (action === "ask-delete-file") {
+      state.pendingDeletePath = target.dataset.path;
+      deleteModalPath.textContent = `${state.outputDir}/${state.pendingDeletePath}`;
+      deleteModal.classList.add("visible");
+    }
+  });
+
+  // Modal de exclusão
+  document.getElementById("cancelDeleteBtn").addEventListener("click", () => {
+    state.pendingDeletePath = null;
+    deleteModal.classList.remove("visible");
+  });
+
+  confirmDeleteBtn.addEventListener("click", async () => {
+    if (!state.pendingDeletePath) return;
+    const pathToDelete = state.pendingDeletePath;
+    confirmDeleteBtn.disabled = true;
+
+    try {
+      await apiRequest(`/api/files/${encodeRelativePath(pathToDelete)}`, { method: "DELETE" });
+      if (state.currentFile && state.currentFile.relative_path === pathToDelete) {
+        audioEl.pause();
+        audioEl.removeAttribute("src");
+        audioEl.load();
+        state.currentFile = null;
+        playerBar.classList.remove("visible");
+      }
+      state.pendingDeletePath = null;
+      deleteModal.classList.remove("visible");
+      await loadFiles();
+      showToast("Arquivo excluído do volume", "warn");
+    } catch (err) {
+      showToast(err.message, "danger");
+    } finally {
+      confirmDeleteBtn.disabled = false;
+    }
+  });
+
+  // Abas Mobile
+  document.querySelectorAll(".mobile-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".mobile-tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      const isJobs = tab.dataset.tab === "jobs";
+      document.getElementById("jobsPanel").classList.toggle("mobile-hidden", !isJobs);
+      document.getElementById("filesPanel").classList.toggle("mobile-hidden", isJobs);
+    });
+  });
+
+  // Inicialização
+  async function init() {
+    await Promise.all([loadHealth(), loadJobs(), loadFiles()]);
+    connectSse();
+  }
+
+  init();
+})();
