@@ -52,12 +52,12 @@
             <input
               id="urlInput"
               class="url-input"
-              type="url"
-              placeholder="Cole aqui o link de um vídeo ou playlist do YouTube (https://www.youtube.com/watch?v=...)"
+              type="text"
+              placeholder="Cole um link do YouTube ou busque por música, artista ou álbum..."
               autocomplete="off"
               required
             />
-            <button type="button" class="clear-input-btn" id="clearInputBtn" title="Limpar URL" aria-label="Limpar URL">&times;</button>
+            <button type="button" class="clear-input-btn" id="clearInputBtn" title="Limpar campo" aria-label="Limpar campo">&times;</button>
           </div>
           <button type="button" class="btn btn-secondary" id="inspectBtn">Consultar</button>
           <button type="submit" class="btn btn-primary" id="submitBtn">Baixar MP3</button>
@@ -112,6 +112,18 @@
           </div>
         </div>
         <div class="preview-tracks" id="previewTracks"></div>
+      </div>
+
+      <!-- Resultados de Busca no YouTube (/api/search) -->
+      <div class="search-box" id="searchResultsBox">
+        <div class="search-header">
+          <div class="search-title-wrap">
+            <div class="preview-title" id="searchResultsTitle"></div>
+            <div class="search-hint">Clique em "Baixar MP3" para enviar direto para a fila com as opções acima.</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="closeSearchBtn">Fechar</button>
+        </div>
+        <div class="search-results-list" id="searchResultsList"></div>
       </div>
     </section>
 

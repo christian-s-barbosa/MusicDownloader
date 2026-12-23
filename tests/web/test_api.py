@@ -21,9 +21,15 @@ from musicdownloader.core.models import (
     FailedTrack,
     MediaInfo,
     ProgressCallback,
+    SearchResult,
+    SearchResultItem,
     TrackInfo,
 )
-from musicdownloader.core.validators import validate_youtube_url
+from musicdownloader.core.validators import (
+    validate_search_limit,
+    validate_search_query,
+    validate_youtube_url,
+)
 from musicdownloader.web.app import create_app
 from musicdownloader.web.repository import JobRepository
 
@@ -45,6 +51,33 @@ class FakeAudioDownloader(AudioDownloader):
         self.gate = gate
         self.started_event = started_event
         self.calls: list[DownloadRequest] = []
+
+    def search(self, query: str, *, limit: int = 8) -> SearchResult:
+        clean = validate_search_query(query)
+        validate_search_limit(limit)
+        if self.should_fail:
+            raise DownloadError("Falha simulada ao pesquisar no YouTube.")
+        items = (
+            SearchResultItem(
+                video_id="JkRKT6T0QLg",
+                title="Easy Lover",
+                url="https://www.youtube.com/watch?v=JkRKT6T0QLg",
+                uploader="Philip Bailey",
+                duration_seconds=287,
+                thumbnail_url="https://i.ytimg.com/vi/JkRKT6T0QLg/hqdefault.jpg",
+                view_count=1500000,
+            ),
+            SearchResultItem(
+                video_id="abc123XYZ",
+                title="Easy Lover (Live)",
+                url="https://www.youtube.com/watch?v=abc123XYZ",
+                uploader="Phil Collins",
+                duration_seconds=312,
+                thumbnail_url=None,
+                view_count=42000,
+            ),
+        )
+        return SearchResult(query=clean, items=items[:limit])
 
     def fetch_info(self, url: str, *, allow_playlist: bool = False) -> MediaInfo:
         clean = validate_youtube_url(url)
@@ -594,3 +627,31 @@ def test_action_cancel_running_download_and_retry(tmp_path: Path) -> None:
         assert retry_resp.status_code == 202
         retried = _wait_for_job_terminal(client, retry_resp.json()["id"])
         assert retried["status"] == "completed"
+
+
+def test_action_search_youtube_and_validate_errors(tmp_path: Path) -> None:
+    downloader = FakeAudioDownloader()
+    app = create_app(settings=_make_settings(tmp_path), downloader=downloader)
+
+    with TestClient(app) as client:
+        ok_resp = client.get("/api/search", params={"q": "Easy Lover", "limit": 2})
+        assert ok_resp.status_code == 200
+        body = ok_resp.json()
+        assert body["query"] == "Easy Lover"
+        assert body["count"] == 2
+        assert body["items"][0]["video_id"] == "JkRKT6T0QLg"
+        assert body["items"][0]["title"] == "Easy Lover"
+        assert body["items"][0]["view_count"] == 1500000
+
+        empty_resp = client.get("/api/search", params={"q": "   "})
+        assert empty_resp.status_code == 422
+        assert empty_resp.json()["error_code"] == "invalid_search_query"
+
+        bad_limit = client.get("/api/search", params={"q": "Easy Lover", "limit": 99})
+        assert bad_limit.status_code == 422
+        assert bad_limit.json()["error_code"] == "invalid_search_query"
+
+        downloader.should_fail = True
+        upstream = client.get("/api/search", params={"q": "Easy Lover"})
+        assert upstream.status_code == 502
+        assert upstream.json()["error_code"] == "download_error"

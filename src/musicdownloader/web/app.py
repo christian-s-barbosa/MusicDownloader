@@ -17,6 +17,7 @@ from musicdownloader.core.exceptions import (
     FfmpegNotFoundError,
     InvalidConfigError,
     InvalidQualityError,
+    InvalidSearchQueryError,
     InvalidUrlError,
 )
 from musicdownloader.web.jobs import JobConflictError, JobManager, JobNotFoundError
@@ -92,6 +93,17 @@ def create_app(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             str(exc),
             "invalid_quality",
+        )
+
+    @app.exception_handler(InvalidSearchQueryError)
+    async def _handle_invalid_search_query(
+        _: Request,
+        exc: InvalidSearchQueryError,
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            str(exc),
+            "invalid_search_query",
         )
 
     @app.exception_handler(InvalidConfigError)

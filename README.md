@@ -42,6 +42,13 @@ uv run musicdownloader "https://www.youtube.com/watch?v=JkRKT6T0QLg" -o "downloa
 
 # Baixar uma playlist inteira
 uv run musicdownloader "https://www.youtube.com/playlist?list=..." --playlist
+
+# Buscar por música/artista direto no YouTube (escolhe interativamente qual baixar)
+uv run musicdownloader "Philip Bailey Easy Lover" --search
+
+# Apenas listar resultados da busca com URLs (sem baixar) ou baixar o 1º resultado direto
+uv run musicdownloader "Philip Bailey Easy Lover" -s --info
+uv run musicdownloader "Philip Bailey Easy Lover" -s --pick 1
 ```
 
 ## Uso com Docker

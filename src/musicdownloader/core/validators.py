@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlparse
 
-from musicdownloader.core.exceptions import InvalidQualityError, InvalidUrlError
-from musicdownloader.core.models import VALID_AUDIO_QUALITIES
+from musicdownloader.core.exceptions import (
+    InvalidQualityError,
+    InvalidSearchQueryError,
+    InvalidUrlError,
+)
+from musicdownloader.core.models import (
+    MAX_SEARCH_LIMIT,
+    MAX_SEARCH_QUERY_LENGTH,
+    MIN_SEARCH_LIMIT,
+    VALID_AUDIO_QUALITIES,
+)
 
 _YOUTUBE_STANDARD_HOSTS: frozenset[str] = frozenset(
     {
@@ -79,3 +88,25 @@ def validate_audio_quality(quality: str) -> str:
             f"Qualidade de áudio inválida: '{quality}'. Valores aceitos: {valid_list} (kbps)."
         )
     return normalized
+
+
+def validate_search_query(query: str) -> str:
+    """Normaliza e valida um termo de busca textual para o YouTube."""
+    cleaned = " ".join(query.split())
+    if not cleaned:
+        raise InvalidSearchQueryError("Informe um termo de busca para pesquisar no YouTube.")
+    if len(cleaned) > MAX_SEARCH_QUERY_LENGTH:
+        raise InvalidSearchQueryError(
+            f"Termo de busca muito longo (máximo de {MAX_SEARCH_QUERY_LENGTH} caracteres)."
+        )
+    return cleaned
+
+
+def validate_search_limit(limit: int) -> int:
+    """Valida a quantidade máxima de resultados solicitada em uma busca."""
+    if not (MIN_SEARCH_LIMIT <= limit <= MAX_SEARCH_LIMIT):
+        raise InvalidSearchQueryError(
+            f"Limite de resultados inválido: {limit}. "
+            f"Informe um valor entre {MIN_SEARCH_LIMIT} e {MAX_SEARCH_LIMIT}."
+        )
+    return limit

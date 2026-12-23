@@ -17,6 +17,8 @@ from musicdownloader.core import (
     InvalidUrlError,
     MediaInfo,
     ProgressCallback,
+    SearchResult,
+    SearchResultItem,
     TrackInfo,
 )
 
@@ -280,3 +282,120 @@ def test_cli_respects_env_vars_for_output_and_quality(
     assert len(captured) == 1
     assert captured[0].output_dir == tmp_path
     assert captured[0].audio_quality == "256"
+
+
+def test_cli_search_info_lists_results_without_downloading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeDownloader:
+        def search(self, query: str, *, limit: int = 5) -> SearchResult:
+            assert query == "Philip Bailey Easy Lover"
+            assert limit == 3
+            return SearchResult(
+                query=query,
+                items=(
+                    SearchResultItem(
+                        video_id="JkRKT6T0QLg",
+                        title="Easy Lover",
+                        url="https://www.youtube.com/watch?v=JkRKT6T0QLg",
+                        uploader="Philip Bailey",
+                        duration_seconds=287,
+                    ),
+                ),
+            )
+
+    monkeypatch.setattr(cli, "AudioDownloader", FakeDownloader)
+
+    result = runner.invoke(
+        cli.app,
+        ["Philip Bailey Easy Lover", "--search", "--limit", "3", "--info"],
+    )
+    assert result.exit_code == 0
+    assert "Easy Lover" in result.stdout
+    assert "Philip Bailey" in result.stdout
+    assert "JkRKT6T0QLg" in result.stdout
+
+
+def test_cli_search_pick_downloads_selected_item(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_requests: list[DownloadRequest] = []
+
+    class FakeDownloader:
+        def search(self, query: str, *, limit: int = 5) -> SearchResult:
+            return SearchResult(
+                query=query,
+                items=(
+                    SearchResultItem(
+                        video_id="v1",
+                        title="Primeira Opção",
+                        url="https://www.youtube.com/watch?v=v1",
+                        uploader="Canal 1",
+                        duration_seconds=180,
+                    ),
+                    SearchResultItem(
+                        video_id="v2",
+                        title="Segunda Opção",
+                        url="https://www.youtube.com/watch?v=v2",
+                        uploader="Canal 2",
+                        duration_seconds=210,
+                    ),
+                ),
+            )
+
+        def download(
+            self,
+            request: DownloadRequest,
+            on_progress: ProgressCallback | None = None,
+        ) -> DownloadResult:
+            captured_requests.append(request)
+            return DownloadResult(
+                tracks=(
+                    DownloadedTrack(
+                        title="Segunda Opção",
+                        filepath=request.output_dir / "Segunda Opção.mp3",
+                    ),
+                ),
+                output_dir=request.output_dir,
+            )
+
+    monkeypatch.setattr(cli, "AudioDownloader", FakeDownloader)
+
+    result = runner.invoke(
+        cli.app,
+        ["Rock", "-s", "--pick", "2", "-o", str(tmp_path)],
+    )
+    assert result.exit_code == 0
+    assert len(captured_requests) == 1
+    assert captured_requests[0].url == "https://www.youtube.com/watch?v=v2"
+    assert "Segunda Opção" in result.stdout
+
+
+def test_cli_search_interactive_cancel_and_pick_without_search_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeDownloader:
+        def search(self, query: str, *, limit: int = 5) -> SearchResult:
+            return SearchResult(
+                query=query,
+                items=(
+                    SearchResultItem(
+                        video_id="v1",
+                        title="Faixa Interativa",
+                        url="https://www.youtube.com/watch?v=v1",
+                        uploader="Canal",
+                        duration_seconds=120,
+                    ),
+                ),
+            )
+
+    monkeypatch.setattr(cli, "AudioDownloader", FakeDownloader)
+
+    cancelled = runner.invoke(cli.app, ["Jazz", "-s"], input="0\n")
+    assert cancelled.exit_code == 0
+    assert "Operação cancelada" in cancelled.stdout
+
+    invalid_flag = runner.invoke(cli.app, ["https://youtu.be/v1", "--pick", "1"])
+    assert invalid_flag.exit_code == 1
+    assert "--pick" in invalid_flag.output

@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
+from musicdownloader.core.models import DEFAULT_SEARCH_LIMIT
 from musicdownloader.web.jobs import JobManager
 from musicdownloader.web.schemas import (
     ClearHistoryResponse,
@@ -22,6 +23,7 @@ from musicdownloader.web.schemas import (
     JobResponse,
     LibraryResponse,
     MediaInfoResponse,
+    SearchResponse,
 )
 from musicdownloader.web.storage import MediaStorage
 
@@ -73,6 +75,21 @@ async def fetch_media_info(payload: InfoRequest, request: Request) -> MediaInfoR
         allow_playlist=payload.allow_playlist,
     )
     return MediaInfoResponse.from_domain(media)
+
+
+@router.get("/search", response_model=SearchResponse)
+async def search_youtube(
+    request: Request,
+    q: str = Query(default="", description="Termo de busca (música, artista ou título)."),
+    limit: int = Query(
+        default=DEFAULT_SEARCH_LIMIT,
+        description="Quantidade máxima de resultados (1 a 20).",
+    ),
+) -> SearchResponse:
+    """Pesquisa vídeos no YouTube por texto/artista sem realizar download."""
+    downloader = _get_downloader(request)
+    result = await asyncio.to_thread(downloader.search, q, limit=limit)
+    return SearchResponse.from_domain(result)
 
 
 @router.post("/downloads", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED)
