@@ -19,22 +19,33 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.14-slim AS runtime
 
+ARG PUID=1000
+ARG PGID=1000
+
+LABEL org.opencontainers.image.title="MusicDownloader" \
+      org.opencontainers.image.description="Sistema em Python para baixar áudio do YouTube em MP3 com metadados ID3 e capa (CLI + Servidor Web)." \
+      org.opencontainers.image.source="https://github.com/christian-s-barbosa/MusicDownloader" \
+      org.opencontainers.image.licenses="MIT"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
-RUN groupadd --system app \
-    && useradd --system --gid app --create-home app \
-    && mkdir -p /downloads /data \
-    && chown app:app /downloads /data
+RUN groupadd --gid "${PGID}" app \
+    && useradd --uid "${PUID}" --gid "${PGID}" --create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /downloads /data /tmp/.cache \
+    && chown app:app /downloads /data /tmp/.cache \
+    && chmod 775 /downloads /data
 
 WORKDIR /app
 
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 
 ENV PATH="/app/.venv/bin:$PATH" \
+    HOME="/tmp" \
+    XDG_CACHE_HOME="/tmp/.cache" \
     PYTHONUNBUFFERED=1 \
     MUSICDOWNLOADER_OUTPUT_DIR="/downloads" \
     MUSICDOWNLOADER_DB_PATH="/data/musicdownloader.db" \

@@ -89,7 +89,24 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Validar CLI e app Web na imagem
+      - name: Validar CLI, app Web e /api/health no container
         run: |
           docker run --rm musicdownloader:ci --help
           docker run --rm --entrypoint python musicdownloader:ci -c "from musicdownloader.web import create_app; app = create_app(); assert app.title == 'MusicDownloader'"
+
+          CID=$(docker run -d -p 18000:8000 --entrypoint musicdownloader-web musicdownloader:ci)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+
+          for i in $(seq 1 20); do
+            if BODY=$(curl -fsS http://127.0.0.1:18000/api/health 2>/dev/null); then
+              echo "Health response: $BODY"
+              echo "$BODY" | grep -q '"status":"ok"'
+              echo "$BODY" | grep -q '"ffmpeg_available":true'
+              exit 0
+            fi
+            sleep 0.5
+          done
+
+          echo "Servidor web não respondeu em /api/health a tempo."
+          docker logs "$CID"
+          exit 1
