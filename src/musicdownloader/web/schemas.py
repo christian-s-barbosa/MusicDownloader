@@ -272,11 +272,22 @@ class HealthResponse(BaseModel):
 
     status: Literal["ok", "degraded"]
     ffmpeg_available: bool
+    navidrome_configured: bool = False
     output_dir: str
     default_quality: str
     max_concurrent_downloads: int
     active_jobs: int
     queued_jobs: int
+
+
+class NavidromeScanResponse(BaseModel):
+    """Resultado do disparo manual de scan no Navidrome."""
+
+    configured: bool
+    triggered: bool
+    scanning: bool | None = None
+    count: int | None = None
+    detail: str
 
 
 class ErrorResponse(BaseModel):

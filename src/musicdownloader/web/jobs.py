@@ -6,6 +6,7 @@ import asyncio
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -96,11 +97,13 @@ class JobManager:
         repository: JobRepository,
         storage: MediaStorage,
         downloader: AudioDownloader,
+        on_library_changed: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._repository = repository
         self._storage = storage
         self._downloader = downloader
+        self._on_library_changed = on_library_changed
         self._executor: ThreadPoolExecutor | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.RLock()
@@ -625,3 +628,8 @@ class JobManager:
         )
         if completed is not None:
             self.publish_event("job_completed", completed.to_response().model_dump())
+            if tracks_response and self._on_library_changed is not None:
+                try:
+                    self._on_library_changed()
+                except Exception:  # pragma: no cover - proteção best-effort
+                    pass
