@@ -23,6 +23,10 @@ services:
       MUSICDOWNLOADER_HOST: "0.0.0.0"
       MUSICDOWNLOADER_PORT: "8000"
       MUSICDOWNLOADER_MAX_CONCURRENT_DOWNLOADS: "${MUSICDOWNLOADER_MAX_CONCURRENT_DOWNLOADS:-2}"
+      # Integração opcional de scan imediato no Navidrome (preencha no .env após criar sua conta)
+      MUSICDOWNLOADER_NAVIDROME_URL: "${MUSICDOWNLOADER_NAVIDROME_URL:-}"
+      MUSICDOWNLOADER_NAVIDROME_USER: "${MUSICDOWNLOADER_NAVIDROME_USER:-}"
+      MUSICDOWNLOADER_NAVIDROME_PASSWORD: "${MUSICDOWNLOADER_NAVIDROME_PASSWORD:-}"
     volumes:
       # Pasta compartilhada de músicas (leitura + escrita para gravar novos MP3s)
       - ${MUSIC_LIBRARY_DIR:-./music}:/downloads

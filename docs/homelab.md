@@ -62,11 +62,21 @@ docker compose -f docker-compose.homelab.yml ps
 
 ---
 
-## 4. Primeiro acesso ao Navidrome
+## 4. Primeiro acesso ao Navidrome (e scan instantâneo opcional)
 
 1. Abra **`http://<IP-DO-HOMELAB>:4533`** no navegador.
 2. Crie sua conta de administrador (usuário e senha).
-3. O Navidrome já está configurado com `ND_SCANSCHEDULE=1m` e `ND_ENABLEDOWNLOADS=true`, então novas músicas baixadas pelo MusicDownloader aparecem automaticamente em até 1 minuto.
+3. Por padrão, o Navidrome já verifica novas músicas a cada 1 minuto (`ND_SCANSCHEDULE=1m`) e permite download offline nos apps (`ND_ENABLEDOWNLOADS=true`).
+4. **(Opcional — recomendado) Ativar scan imediato ao baixar/editar tags:** adicione no `.env` e reinicie o `musicdownloader`:
+   ```env
+   MUSICDOWNLOADER_NAVIDROME_URL=http://navidrome:4533
+   MUSICDOWNLOADER_NAVIDROME_USER=seu_usuario
+   MUSICDOWNLOADER_NAVIDROME_PASSWORD=sua_senha
+   ```
+   ```bash
+   docker compose -f docker-compose.homelab.yml up -d musicdownloader
+   ```
+   A partir daí, cada download concluído, edição de tag ID3 (`✎`) ou exclusão no MusicDownloader dispara automaticamente `/rest/startScan` no Navidrome!
 
 ---
 

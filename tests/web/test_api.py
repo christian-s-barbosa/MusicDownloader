@@ -34,6 +34,7 @@ from musicdownloader.core.validators import (
     validate_youtube_url,
 )
 from musicdownloader.web.app import create_app
+from musicdownloader.web.navidrome import NavidromeClient, NavidromeScanResult
 from musicdownloader.web.repository import JobRepository
 from tests.mp3_factory import write_valid_mp3
 
@@ -816,3 +817,76 @@ def test_action_update_file_metadata_in_root_and_playlist_folder(tmp_path: Path)
             == 404
         )
         assert client.patch("/api/files/notas.txt/metadata", json={"title": "A"}).status_code == 400
+
+
+def test_action_navidrome_auto_scan_triggers_on_download_edit_delete_and_manual(
+    tmp_path: Path,
+) -> None:
+    class SpyNavidromeClient(NavidromeClient):
+        def __init__(self) -> None:
+            super().__init__(
+                base_url="http://navidrome:4533",
+                username="chris",
+                password="secret",
+            )
+            self.async_triggers = 0
+            self.manual_calls: list[bool] = []
+
+        def trigger_scan_async(self, *, full_scan: bool = False) -> None:
+            self.async_triggers += 1
+
+        def trigger_scan(self, *, full_scan: bool = False) -> NavidromeScanResult:
+            self.manual_calls.append(full_scan)
+            return NavidromeScanResult(
+                configured=True,
+                triggered=True,
+                scanning=True,
+                count=12,
+                detail="Scan iniciado.",
+            )
+
+    spy = SpyNavidromeClient()
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings=settings,
+        downloader=FakeAudioDownloader(),
+        navidrome_client=spy,
+    )
+    write_valid_mp3(
+        settings.output_dir / "Manual.mp3",
+        duration_seconds=1.0,
+        title="Manual",
+    )
+
+    with TestClient(app) as client:
+        # 1. /api/health reporta navidrome_configured=True
+        assert client.get("/api/health").json()["navidrome_configured"] is True
+
+        # 2. Download concluído dispara scan assíncrono (1)
+        dl = client.post(
+            "/api/downloads",
+            json={"url": "https://www.youtube.com/watch?v=JkRKT6T0QLg"},
+        )
+        assert _wait_for_job_terminal(client, dl.json()["id"])["status"] == "completed"
+        assert spy.async_triggers == 1
+
+        # 3. Edição de tags ID3 dispara scan assíncrono (2)
+        patch = client.patch(
+            "/api/files/Manual.mp3/metadata",
+            json={"title": "Manual Editado", "artist": "Artista", "album": "Disco"},
+        )
+        assert patch.status_code == 200
+        assert spy.async_triggers == 2
+
+        # 4. Exclusão de arquivo dispara scan assíncrono (3)
+        assert client.delete("/api/files/Manual.mp3").status_code == 204
+        assert spy.async_triggers == 3
+
+        # 5. Disparo manual via POST /api/navidrome/scan
+        scan_resp = client.post("/api/navidrome/scan", params={"full_scan": True})
+        assert scan_resp.status_code == 200
+        scan_body = scan_resp.json()
+        assert scan_body["configured"] is True
+        assert scan_body["triggered"] is True
+        assert scan_body["count"] == 12
+        assert spy.manual_calls == [True]

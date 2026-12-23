@@ -21,6 +21,7 @@ from musicdownloader.core.exceptions import (
     InvalidUrlError,
 )
 from musicdownloader.web.jobs import JobConflictError, JobManager, JobNotFoundError
+from musicdownloader.web.navidrome import NavidromeClient
 from musicdownloader.web.repository import JobRepository
 from musicdownloader.web.routes.api import router as api_router
 from musicdownloader.web.routes.ui import STATIC_DIR
@@ -44,10 +45,12 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     downloader: AudioDownloader | None = None,
+    navidrome_client: NavidromeClient | None = None,
 ) -> FastAPI:
     """Cria e configura a instância FastAPI com injeção de dependências."""
     resolved_settings = settings or load_settings()
     resolved_downloader = downloader or AudioDownloader()
+    resolved_navidrome = navidrome_client or NavidromeClient.from_settings(resolved_settings)
     repository = JobRepository(resolved_settings.db_path)
     storage = MediaStorage(resolved_settings.output_dir)
     job_manager = JobManager(
@@ -55,6 +58,7 @@ def create_app(
         repository=repository,
         storage=storage,
         downloader=resolved_downloader,
+        on_library_changed=resolved_navidrome.trigger_scan_async,
     )
 
     @asynccontextmanager
@@ -76,6 +80,7 @@ def create_app(
 
     app.state.settings = resolved_settings
     app.state.downloader = resolved_downloader
+    app.state.navidrome = resolved_navidrome
     app.state.repository = repository
     app.state.storage = storage
     app.state.job_manager = job_manager

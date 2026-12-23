@@ -13,6 +13,9 @@ from musicdownloader.core.config import (
     ENV_DEFAULT_QUALITY,
     ENV_HOST,
     ENV_MAX_CONCURRENT_DOWNLOADS,
+    ENV_NAVIDROME_PASSWORD,
+    ENV_NAVIDROME_URL,
+    ENV_NAVIDROME_USER,
     ENV_OUTPUT_DIR,
     ENV_PORT,
     load_settings,
@@ -84,3 +87,34 @@ def test_load_settings_rejects_invalid_port(raw_port: str) -> None:
 def test_load_settings_rejects_invalid_concurrency(raw_concurrency: str) -> None:
     with pytest.raises(InvalidConfigError):
         load_settings({ENV_MAX_CONCURRENT_DOWNLOADS: raw_concurrency})
+
+
+def test_load_settings_reads_valid_navidrome_config_and_strips_trailing_slash() -> None:
+    settings = load_settings(
+        {
+            ENV_NAVIDROME_URL: " http://navidrome:4533/ ",
+            ENV_NAVIDROME_USER: " admin ",
+            ENV_NAVIDROME_PASSWORD: " secret123 ",
+        }
+    )
+    assert settings.navidrome_configured is True
+    assert settings.navidrome_url == "http://navidrome:4533"
+    assert settings.navidrome_user == "admin"
+    assert settings.navidrome_password == "secret123"
+
+
+def test_load_settings_rejects_partial_or_invalid_navidrome_config() -> None:
+    with pytest.raises(InvalidConfigError):
+        load_settings({ENV_NAVIDROME_URL: "http://navidrome:4533"})
+
+    with pytest.raises(InvalidConfigError):
+        load_settings({ENV_NAVIDROME_USER: "admin", ENV_NAVIDROME_PASSWORD: "secret"})
+
+    with pytest.raises(InvalidConfigError):
+        load_settings(
+            {
+                ENV_NAVIDROME_URL: "navidrome:4533",
+                ENV_NAVIDROME_USER: "admin",
+                ENV_NAVIDROME_PASSWORD: "secret",
+            }
+        )

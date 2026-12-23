@@ -16,6 +16,7 @@ from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
 from musicdownloader.core.models import DEFAULT_SEARCH_LIMIT
 from musicdownloader.web.jobs import JobManager
+from musicdownloader.web.navidrome import NavidromeClient
 from musicdownloader.web.schemas import (
     BatchDownloadResponse,
     ClearHistoryResponse,
@@ -29,6 +30,7 @@ from musicdownloader.web.schemas import (
     JobResponse,
     LibraryResponse,
     MediaInfoResponse,
+    NavidromeScanResponse,
     SearchResponse,
     UpdateFileMetadataRequest,
 )
@@ -53,6 +55,10 @@ def _get_storage(request: Request) -> MediaStorage:
     return request.app.state.storage
 
 
+def _get_navidrome(request: Request) -> NavidromeClient:
+    return request.app.state.navidrome
+
+
 def _cleanup_temp_file(path: Path) -> None:
     path.unlink(missing_ok=True)
 
@@ -62,17 +68,36 @@ async def health(request: Request) -> HealthResponse:
     """Retorna o estado operacional do servidor e disponibilidade do FFmpeg."""
     settings = _get_settings(request)
     manager = _get_job_manager(request)
+    navidrome = _get_navidrome(request)
     ffmpeg_available = shutil.which("ffmpeg") is not None
     active_jobs, queued_jobs = manager.get_counts()
 
     return HealthResponse(
         status="ok" if ffmpeg_available else "degraded",
         ffmpeg_available=ffmpeg_available,
+        navidrome_configured=navidrome.is_configured,
         output_dir=str(settings.output_dir),
         default_quality=settings.default_quality,
         max_concurrent_downloads=settings.max_concurrent_downloads,
         active_jobs=active_jobs,
         queued_jobs=queued_jobs,
+    )
+
+
+@router.post("/navidrome/scan", response_model=NavidromeScanResponse)
+async def trigger_navidrome_scan(
+    request: Request,
+    full_scan: bool = Query(default=False, description="Solicita varredura completa no Navidrome."),
+) -> NavidromeScanResponse:
+    """Dispara manualmente uma varredura da biblioteca no Navidrome (se configurado)."""
+    navidrome = _get_navidrome(request)
+    result = await asyncio.to_thread(navidrome.trigger_scan, full_scan=full_scan)
+    return NavidromeScanResponse(
+        configured=result.configured,
+        triggered=result.triggered,
+        scanning=result.scanning,
+        count=result.count,
+        detail=result.detail,
     )
 
 
@@ -242,6 +267,7 @@ async def update_file_metadata(
     """Atualiza tags ID3 (título, artista e álbum) de um MP3 no volume compartilhado."""
     storage = _get_storage(request)
     manager = _get_job_manager(request)
+    navidrome = _get_navidrome(request)
     updated = await asyncio.to_thread(
         storage.update_metadata,
         relative_path,
@@ -253,6 +279,7 @@ async def update_file_metadata(
         "files_changed",
         {"action": "metadata_updated", "relative_path": updated.relative_path},
     )
+    navidrome.trigger_scan_async()
     return updated.to_response()
 
 
@@ -280,8 +307,10 @@ async def delete_file(relative_path: str, request: Request) -> Response:
     """Exclui um arquivo MP3 do volume compartilhado."""
     storage = _get_storage(request)
     manager = _get_job_manager(request)
+    navidrome = _get_navidrome(request)
     deleted_path = await asyncio.to_thread(storage.delete_file, relative_path)
     manager.publish_event("files_changed", {"action": "deleted", "relative_path": deleted_path})
+    navidrome.trigger_scan_async()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
