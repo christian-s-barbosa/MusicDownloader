@@ -82,3 +82,12 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pytest
 ```
+
+## Aviso Legal e Uso Pessoal
+
+Este projeto foi desenvolvido exclusivamente para fins **educacionais e de uso pessoal**. Utilize-o apenas com conteúdos de domínio público, sob licenças livres ou para os quais você possua autorização expressa, respeitando os direitos autorais e os Termos de Serviço das plataformas de origem.
+
+## Licença
+
+Distribuído sob a [Licença MIT](LICENSE).
+
