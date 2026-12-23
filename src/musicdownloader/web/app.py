@@ -74,7 +74,7 @@ def create_app(
     app = FastAPI(
         title="MusicDownloader",
         description="Servidor local para baixar áudio do YouTube em MP3 com metadados e capa.",
-        version="0.2.0",
+        version="1.0.0",
         lifespan=_lifespan,
     )
 
