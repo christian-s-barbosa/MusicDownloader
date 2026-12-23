@@ -15,6 +15,7 @@ htmlcov/
 
 # Local media / downloads
 downloads/
+music/
 data/
 *.db
 *.db-wal
@@ -30,6 +31,7 @@ data/
 # Environment & editors
 .env
 .env.*
+!.env.*.example
 .vscode/
 .idea/
 *.log
