@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import pytest
 
-from musicdownloader.core.exceptions import InvalidQualityError, InvalidUrlError
+from musicdownloader.core.exceptions import (
+    InvalidQualityError,
+    InvalidSearchQueryError,
+    InvalidUrlError,
+)
 from musicdownloader.core.validators import (
     is_direct_playlist_url,
     validate_audio_quality,
+    validate_search_limit,
+    validate_search_query,
     validate_youtube_url,
 )
 
@@ -75,3 +81,24 @@ def test_validate_audio_quality_normalizes_valid_values(raw: str, expected: str)
 def test_validate_audio_quality_rejects_unsupported_values(raw: str) -> None:
     with pytest.raises(InvalidQualityError):
         validate_audio_quality(raw)
+
+
+def test_validate_search_query_normalizes_whitespace() -> None:
+    assert validate_search_query("   Queen   Bohemian\tRhapsody  ") == "Queen Bohemian Rhapsody"
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "\n\t", "a" * 201])
+def test_validate_search_query_rejects_empty_or_too_long(raw: str) -> None:
+    with pytest.raises(InvalidSearchQueryError):
+        validate_search_query(raw)
+
+
+@pytest.mark.parametrize("limit", [1, 5, 8, 20])
+def test_validate_search_limit_accepts_range(limit: int) -> None:
+    assert validate_search_limit(limit) == limit
+
+
+@pytest.mark.parametrize("limit", [0, -1, 21, 100])
+def test_validate_search_limit_rejects_out_of_range(limit: int) -> None:
+    with pytest.raises(InvalidSearchQueryError):
+        validate_search_limit(limit)

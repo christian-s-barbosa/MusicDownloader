@@ -175,3 +175,46 @@ def test_e2e_delete_file_with_modal_and_clear_finished_history(
     page.locator("#clearDoneBtn").click()
     expect(page.locator("#jobsCount")).to_have_text("0")
     expect(page.locator("#jobsList")).to_contain_text("Nenhum download neste filtro")
+
+
+def test_e2e_search_by_text_and_download_from_results(
+    start_live_server: Callable[..., LiveServerHandle],
+    page: Page,
+) -> None:
+    downloader = E2EAudioDownloader(
+        track_filename="Easy Lover.mp3",
+        id3_title="Easy Lover (Busca ID3)",
+        id3_artist="Philip Bailey & Phil Collins",
+        duration_seconds=2.0,
+    )
+    server = start_live_server(downloader=downloader)
+    page.goto(server.base_url)
+    expect(page.locator("#sseLabel")).to_have_text("SSE conectado")
+
+    # Ao digitar texto comum (não-URL), o formulário alterna para o modo de busca
+    page.locator("#urlInput").fill("Philip Bailey Easy Lover")
+    expect(page.locator("#submitBtn")).to_have_text("Buscar no YouTube")
+    expect(page.locator("#inspectBtn")).to_be_hidden()
+
+    page.locator("#submitBtn").click()
+
+    expect(page.locator("#searchResultsBox")).to_have_class("search-box visible")
+    expect(page.locator("#searchResultsTitle")).to_contain_text(
+        'Resultados para "Philip Bailey Easy Lover" (2)'
+    )
+
+    results = page.locator("#searchResultsList .search-result-item")
+    expect(results).to_have_count(2)
+    expect(results.first).to_contain_text("Easy Lover (Official)")
+    expect(results.first).to_contain_text("1,2 mi visualizações")
+
+    # Clica em "Baixar MP3" no primeiro resultado e acompanha conclusão + Biblioteca
+    first_dl_btn = results.first.locator('[data-action="download-search-item"]')
+    first_dl_btn.click()
+    expect(first_dl_btn).to_have_text("✓ Na fila")
+    expect(first_dl_btn).to_be_disabled()
+
+    expect(page.locator("#jobsList .job-item .status-badge")).to_have_text("Concluído")
+    file_item = page.locator("#filesList .file-item").first
+    expect(file_item.locator(".file-title")).to_have_text("Easy Lover (Busca ID3)")
+    expect(file_item.locator(".file-sub")).to_contain_text("Philip Bailey & Phil Collins")

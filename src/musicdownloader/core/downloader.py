@@ -17,6 +17,7 @@ from musicdownloader.core.exceptions import (
     FfmpegNotFoundError,
 )
 from musicdownloader.core.models import (
+    DEFAULT_SEARCH_LIMIT,
     DownloadedTrack,
     DownloadProgress,
     DownloadRequest,
@@ -24,11 +25,15 @@ from musicdownloader.core.models import (
     FailedTrack,
     MediaInfo,
     ProgressCallback,
+    SearchResult,
+    SearchResultItem,
     TrackInfo,
 )
 from musicdownloader.core.validators import (
     is_direct_playlist_url,
     validate_audio_quality,
+    validate_search_limit,
+    validate_search_query,
     validate_youtube_url,
 )
 
@@ -252,6 +257,43 @@ def _entry_to_track_info(entry: dict[str, Any], fallback_url: str) -> TrackInfo:
     )
 
 
+def _extract_thumbnail_url(entry: dict[str, Any]) -> str | None:
+    direct = entry.get("thumbnail")
+    if isinstance(direct, str) and direct.startswith(("http://", "https://")):
+        return direct
+
+    thumbnails = entry.get("thumbnails")
+    if isinstance(thumbnails, list):
+        for thumb in reversed(thumbnails):
+            if isinstance(thumb, dict):
+                candidate = thumb.get("url")
+                if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+                    return candidate
+    return None
+
+
+def _entry_to_search_item(entry: dict[str, Any]) -> SearchResultItem | None:
+    video_id = str(entry.get("id") or "").strip()
+    raw_url = entry.get("webpage_url") or entry.get("url")
+    if isinstance(raw_url, str) and raw_url.startswith(("http://", "https://")):
+        resolved_url = raw_url
+    elif video_id:
+        resolved_url = f"https://www.youtube.com/watch?v={video_id}"
+    else:
+        return None
+
+    uploader = entry.get("uploader") or entry.get("channel")
+    return SearchResultItem(
+        video_id=video_id,
+        title=str(entry.get("title") or "Sem título"),
+        url=resolved_url,
+        uploader=str(uploader) if uploader else None,
+        duration_seconds=_to_int(entry.get("duration")),
+        thumbnail_url=_extract_thumbnail_url(entry),
+        view_count=_to_int(entry.get("view_count")),
+    )
+
+
 class AudioDownloader:
     """Serviço desacoplado para consultar metadados e baixar áudio do YouTube em MP3."""
 
@@ -261,6 +303,41 @@ class AudioDownloader:
     def _create_ydl(self, opts: dict[str, Any]) -> Any:
         factory = self._ydl_factory or yt_dlp.YoutubeDL
         return factory(opts)
+
+    def search(self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT) -> SearchResult:
+        """Pesquisa vídeos no YouTube por texto/artista usando ytsearch sem baixar mídia."""
+        clean_query = validate_search_query(query)
+        validated_limit = validate_search_limit(limit)
+
+        opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": "in_playlist",
+            "ignoreerrors": True,
+            "noplaylist": True,
+        }
+        search_expr = f"ytsearch{validated_limit}:{clean_query}"
+
+        try:
+            with self._create_ydl(opts) as ydl:
+                info = ydl.extract_info(search_expr, download=False)
+        except YtDlpDownloadError as exc:
+            raise DownloadError(f"Falha ao pesquisar vídeos no YouTube: {exc}") from exc
+
+        if not isinstance(info, dict):
+            return SearchResult(query=clean_query, items=())
+
+        raw_entries = list(info.get("entries") or [])
+        items: list[SearchResultItem] = []
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                continue
+            item = _entry_to_search_item(entry)
+            if item is not None:
+                items.append(item)
+
+        return SearchResult(query=clean_query, items=tuple(items))
 
     def fetch_info(self, url: str, *, allow_playlist: bool = False) -> MediaInfo:
         """Consulta metadados de um vídeo ou playlist sem realizar download."""

@@ -25,9 +25,15 @@ from musicdownloader.core.models import (
     DownloadResult,
     MediaInfo,
     ProgressCallback,
+    SearchResult,
+    SearchResultItem,
     TrackInfo,
 )
-from musicdownloader.core.validators import validate_youtube_url
+from musicdownloader.core.validators import (
+    validate_search_limit,
+    validate_search_query,
+    validate_youtube_url,
+)
 from musicdownloader.web.app import create_app
 from tests.mp3_factory import write_valid_mp3
 
@@ -55,6 +61,33 @@ class E2EAudioDownloader(AudioDownloader):
         self.id3_artist = id3_artist
         self.duration_seconds = duration_seconds
         self.calls: list[DownloadRequest] = []
+
+    def search(self, query: str, *, limit: int = 8) -> SearchResult:
+        clean = validate_search_query(query)
+        validate_search_limit(limit)
+        if self.should_fail:
+            raise DownloadError("Falha simulada ao pesquisar no YouTube.")
+        items = (
+            SearchResultItem(
+                video_id="JkRKT6T0QLg",
+                title="Easy Lover (Official)",
+                url="https://www.youtube.com/watch?v=JkRKT6T0QLg",
+                uploader=self.id3_artist,
+                duration_seconds=287,
+                thumbnail_url=None,
+                view_count=1_200_000,
+            ),
+            SearchResultItem(
+                video_id="live9999999",
+                title="Easy Lover (Acústico)",
+                url="https://www.youtube.com/watch?v=live9999999",
+                uploader="Canal Ao Vivo",
+                duration_seconds=245,
+                thumbnail_url=None,
+                view_count=85_000,
+            ),
+        )
+        return SearchResult(query=clean, items=items[:limit])
 
     def fetch_info(self, url: str, *, allow_playlist: bool = False) -> MediaInfo:
         clean = validate_youtube_url(url)

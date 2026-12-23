@@ -43,6 +43,9 @@
   const previewTitle = document.getElementById("previewTitle");
   const previewSub = document.getElementById("previewSub");
   const previewTracks = document.getElementById("previewTracks");
+  const searchResultsBox = document.getElementById("searchResultsBox");
+  const searchResultsTitle = document.getElementById("searchResultsTitle");
+  const searchResultsList = document.getElementById("searchResultsList");
   const jobsList = document.getElementById("jobsList");
   const filesList = document.getElementById("filesList");
   const fileSearch = document.getElementById("fileSearch");
@@ -115,6 +118,31 @@
   function formatSpeed(bytesPerSec) {
     if (!bytesPerSec || bytesPerSec <= 0) return null;
     return `${formatBytes(bytesPerSec)}/s`;
+  }
+
+  function formatViewCount(views) {
+    if (views == null || Number.isNaN(views) || views < 0) return null;
+    if (views >= 1_000_000) {
+      return `${(views / 1_000_000).toFixed(1).replace(".", ",")} mi visualizações`;
+    }
+    if (views >= 1_000) {
+      return `${(views / 1_000).toFixed(1).replace(".", ",")} mil visualizações`;
+    }
+    return `${views} visualizações`;
+  }
+
+  function isUrlLike(value) {
+    const trimmed = String(value || "").trim().toLowerCase();
+    return /^(https?|ftp):\/\//.test(trimmed) || trimmed.startsWith("www.");
+  }
+
+  function updateInputMode() {
+    const raw = urlInput.value.trim();
+    const isSearchMode = Boolean(raw) && !isUrlLike(raw);
+    inspectBtn.hidden = isSearchMode;
+    if (!submitBtn.disabled) {
+      submitBtn.textContent = isSearchMode ? "Buscar no YouTube" : "Baixar MP3";
+    }
   }
 
   function formatRelativeTime(isoString) {
@@ -626,15 +654,88 @@
     });
   }
 
-  // Formulário: Consultar e Baixar
+  // Formulário: Buscar, Consultar e Baixar
+  async function handleSearch() {
+    const rawQuery = urlInput.value.trim();
+    if (!rawQuery) {
+      showFormError("Informe uma URL ou um termo para buscar no YouTube.");
+      return;
+    }
+
+    clearFormError();
+    previewBox.classList.remove("visible");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Buscando...";
+
+    try {
+      const data = await apiRequest(`/api/search?q=${encodeURIComponent(rawQuery)}&limit=8`);
+      searchResultsTitle.textContent = `Resultados para "${data.query}" (${data.count})`;
+      searchResultsBox.classList.add("visible");
+
+      if (!data.items || !data.items.length) {
+        searchResultsList.innerHTML = `
+          <div class="empty-state">
+            <strong>Nenhum vídeo encontrado</strong>
+            Tente outro termo de pesquisa ou cole a URL direta do YouTube.
+          </div>`;
+        return;
+      }
+
+      searchResultsList.innerHTML = data.items
+        .map((item) => {
+          const thumbHtml = item.thumbnail_url
+            ? `<img class="search-thumb-img" src="${escapeHtml(item.thumbnail_url)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid';" /><span class="search-thumb-fallback" style="display:none" aria-hidden="true">🎵</span>`
+            : `<span class="search-thumb-fallback" aria-hidden="true">🎵</span>`;
+
+          const viewsText = formatViewCount(item.view_count);
+          const metaParts = [
+            item.uploader || "Canal desconhecido",
+            formatDuration(item.duration_seconds),
+            viewsText,
+          ].filter(Boolean);
+
+          return `
+            <div class="search-result-item">
+              <div class="search-thumb">${thumbHtml}</div>
+              <div class="search-item-info">
+                <div class="search-item-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+                <div class="search-item-meta">${escapeHtml(metaParts.join(" • "))}</div>
+              </div>
+              <div class="search-item-actions">
+                <a class="icon-btn" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" title="Abrir no YouTube">↗</a>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  data-action="download-search-item"
+                  data-url="${escapeHtml(item.url)}"
+                  data-title="${escapeHtml(item.title)}"
+                >⬇ Baixar MP3</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+    } catch (err) {
+      searchResultsBox.classList.remove("visible");
+      showFormError(err.message);
+    } finally {
+      submitBtn.disabled = false;
+      updateInputMode();
+    }
+  }
+
   async function handleInspect() {
     const rawUrl = urlInput.value.trim();
     if (!rawUrl) {
       showFormError("Informe uma URL do YouTube para consultar.");
       return;
     }
+    if (!isUrlLike(rawUrl)) {
+      await handleSearch();
+      return;
+    }
 
     clearFormError();
+    searchResultsBox.classList.remove("visible");
     inspectBtn.disabled = true;
     inspectBtn.textContent = "Consultando...";
 
@@ -719,6 +820,7 @@
 
       upsertJob(job);
       previewBox.classList.remove("visible");
+      searchResultsBox.classList.remove("visible");
       urlInput.value = "";
       clearInputBtn.classList.remove("visible");
       showToast("Download adicionado à fila");
@@ -726,7 +828,7 @@
       showFormError(err.message);
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = "Baixar MP3";
+      updateInputMode();
     }
   }
 
@@ -734,6 +836,7 @@
   urlInput.addEventListener("input", () => {
     clearInputBtn.classList.toggle("visible", Boolean(urlInput.value));
     clearFormError();
+    updateInputMode();
   });
 
   clearInputBtn.addEventListener("click", () => {
@@ -741,12 +844,48 @@
     clearInputBtn.classList.remove("visible");
     clearFormError();
     previewBox.classList.remove("visible");
+    searchResultsBox.classList.remove("visible");
+    updateInputMode();
     urlInput.focus();
   });
 
   document.getElementById("closeErrorBtn").addEventListener("click", clearFormError);
   document.getElementById("closePreviewBtn").addEventListener("click", () => {
     previewBox.classList.remove("visible");
+  });
+  document.getElementById("closeSearchBtn").addEventListener("click", () => {
+    searchResultsBox.classList.remove("visible");
+  });
+
+  searchResultsList.addEventListener("click", async (event) => {
+    const target = event.target.closest('[data-action="download-search-item"]');
+    if (!target) return;
+
+    const itemUrl = target.dataset.url;
+    const itemTitle = target.dataset.title || null;
+    target.disabled = true;
+    target.textContent = "Enfileirando...";
+
+    try {
+      const job = await apiRequest("/api/downloads", {
+        method: "POST",
+        body: JSON.stringify({
+          url: itemUrl,
+          audio_quality: state.selectedQuality,
+          allow_playlist: false,
+          embed_thumbnail: thumbToggle.checked,
+          embed_metadata: metaToggle.checked,
+          title_hint: itemTitle,
+        }),
+      });
+      upsertJob(job);
+      target.textContent = "✓ Na fila";
+      showToast("Download adicionado à fila");
+    } catch (err) {
+      target.disabled = false;
+      target.textContent = "⬇ Baixar MP3";
+      showToast(err.message, "danger");
+    }
   });
 
   document.querySelectorAll("#qualityGroup button").forEach((btn) => {
@@ -757,7 +896,16 @@
   document.getElementById("previewDownloadBtn").addEventListener("click", handleSubmitDownload);
   downloadForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    handleSubmitDownload();
+    const raw = urlInput.value.trim();
+    if (!raw) {
+      showFormError("Informe uma URL ou um termo para buscar no YouTube.");
+      return;
+    }
+    if (isUrlLike(raw)) {
+      handleSubmitDownload();
+    } else {
+      handleSearch();
+    }
   });
 
   document.querySelectorAll("#jobFilters .filter-pill").forEach((btn) => {

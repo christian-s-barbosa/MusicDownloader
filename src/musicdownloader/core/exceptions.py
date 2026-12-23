@@ -11,6 +11,10 @@ class InvalidUrlError(MusicDownloaderError):
     """Lançada quando a URL informada não é uma URL válida do YouTube."""
 
 
+class InvalidSearchQueryError(MusicDownloaderError):
+    """Lançada quando o termo ou limite de busca no YouTube é inválido."""
+
+
 class InvalidQualityError(MusicDownloaderError):
     """Lançada quando a qualidade de áudio solicitada não é suportada."""
 

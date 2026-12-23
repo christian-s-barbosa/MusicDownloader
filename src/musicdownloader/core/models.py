@@ -10,6 +10,10 @@ from typing import Literal
 VALID_AUDIO_QUALITIES: tuple[str, ...] = ("128", "192", "256", "320")
 DEFAULT_AUDIO_QUALITY: str = "192"
 DEFAULT_OUTPUT_DIR: Path = Path("downloads")
+DEFAULT_SEARCH_LIMIT: int = 8
+MIN_SEARCH_LIMIT: int = 1
+MAX_SEARCH_LIMIT: int = 20
+MAX_SEARCH_QUERY_LENGTH: int = 200
 
 ProgressStatus = Literal["downloading", "postprocessing", "finished"]
 
@@ -51,6 +55,31 @@ class MediaInfo:
     @property
     def track_count(self) -> int:
         return len(self.tracks)
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResultItem:
+    """Item retornado por uma busca textual no YouTube."""
+
+    video_id: str
+    title: str
+    url: str
+    uploader: str | None = None
+    duration_seconds: int | None = None
+    thumbnail_url: str | None = None
+    view_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Resultado consolidado de uma pesquisa textual no YouTube."""
+
+    query: str
+    items: tuple[SearchResultItem, ...]
+
+    @property
+    def count(self) -> int:
+        return len(self.items)
 
 
 @dataclass(frozen=True, slots=True)

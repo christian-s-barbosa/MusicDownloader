@@ -32,6 +32,7 @@ from musicdownloader.core import (
     DownloadResult,
     MediaInfo,
     MusicDownloaderError,
+    SearchResult,
 )
 
 app = typer.Typer(
@@ -113,6 +114,37 @@ def _render_media_info(console: Console, media: MediaInfo) -> None:
     console.print(table)
 
 
+def _render_search_results(
+    console: Console,
+    result: SearchResult,
+    *,
+    show_urls: bool = False,
+) -> None:
+    table = Table(
+        title=f'Resultados da busca: "{result.query}" ({result.count})',
+        show_header=True,
+        header_style="bold magenta",
+    )
+    table.add_column("#", style="dim", width=4, justify="right")
+    table.add_column("Título", overflow="fold")
+    table.add_column("Canal", style="cyan", overflow="fold")
+    table.add_column("Duração", justify="right", width=9)
+    if show_urls:
+        table.add_column("URL", style="dim", overflow="fold")
+
+    for idx, item in enumerate(result.items, start=1):
+        row = [
+            str(idx),
+            item.title,
+            item.uploader or "—",
+            format_duration(item.duration_seconds),
+        ]
+        if show_urls:
+            row.append(item.url)
+        table.add_row(*row)
+    console.print(table)
+
+
 def _render_download_result(console: Console, result: DownloadResult) -> None:
     if result.tracks:
         title = (
@@ -143,7 +175,9 @@ def _render_download_result(console: Console, result: DownloadResult) -> None:
 def run(
     url: Annotated[
         str,
-        typer.Argument(help="URL do vídeo ou playlist do YouTube."),
+        typer.Argument(
+            help="URL do vídeo/playlist do YouTube ou termo de busca (com --search/-s)."
+        ),
     ],
     output: Annotated[
         Path,
@@ -174,9 +208,32 @@ def run(
         bool,
         typer.Option(
             "--info",
-            help="Apenas consulta e exibe metadados sem baixar o áudio.",
+            help="Apenas consulta e exibe metadados (ou resultados da busca) sem baixar.",
         ),
     ] = False,
+    search: Annotated[
+        bool,
+        typer.Option(
+            "-s",
+            "--search",
+            help="Pesquisa vídeos no YouTube pelo texto informado em vez de receber uma URL.",
+        ),
+    ] = False,
+    limit: Annotated[
+        int,
+        typer.Option(
+            "-n",
+            "--limit",
+            help="Quantidade máxima de resultados exibidos na busca (1 a 20).",
+        ),
+    ] = 5,
+    pick: Annotated[
+        int | None,
+        typer.Option(
+            "--pick",
+            help="Baixa diretamente o resultado de número N da busca (sem prompt interativo).",
+        ),
+    ] = None,
     embed_thumbnail: Annotated[
         bool,
         typer.Option(
@@ -192,23 +249,70 @@ def run(
         ),
     ] = True,
 ) -> None:
-    """Baixa áudio do YouTube em .mp3 ou consulta metadados com --info."""
+    """Baixa áudio do YouTube em .mp3, consulta metadados (--info) ou busca por texto (--search)."""
     console = Console()
     err_console = Console(stderr=True)
     downloader = AudioDownloader()
 
+    if pick is not None and not search:
+        err_console.print("[bold red]Erro:[/bold red] A opção --pick requer --search (-s).")
+        raise typer.Exit(code=1)
+
+    target_url = url
+    effective_playlist = playlist
+
     try:
-        if info:
+        if search:
+            with console.status("[cyan]Buscando vídeos no YouTube...[/cyan]"):
+                search_result = downloader.search(url, limit=limit)
+
+            if search_result.count == 0:
+                console.print(
+                    f'[yellow]Nenhum vídeo encontrado para "{search_result.query}".[/yellow]'
+                )
+                if pick is not None:
+                    raise typer.Exit(code=1)
+                return
+
+            _render_search_results(console, search_result, show_urls=info)
+            if info:
+                return
+
+            if pick is not None:
+                selected_index = pick
+            else:
+                selected_index = typer.prompt(
+                    "Digite o número da faixa para baixar (0 para cancelar)",
+                    type=int,
+                    default=0,
+                )
+                if selected_index == 0:
+                    console.print("[dim]Operação cancelada.[/dim]")
+                    return
+
+            if not (1 <= selected_index <= search_result.count):
+                err_console.print(
+                    f"[bold red]Erro:[/bold red] Opção inválida ({selected_index}). "
+                    f"Escolha um número entre 1 e {search_result.count}."
+                )
+                raise typer.Exit(code=1)
+
+            chosen = search_result.items[selected_index - 1]
+            target_url = chosen.url
+            effective_playlist = False
+            console.print(f"[cyan]Selecionado:[/cyan] {chosen.title}")
+
+        elif info:
             with console.status("[cyan]Consultando informações no YouTube...[/cyan]"):
-                media = downloader.fetch_info(url, allow_playlist=playlist)
+                media = downloader.fetch_info(target_url, allow_playlist=effective_playlist)
             _render_media_info(console, media)
             return
 
         request = DownloadRequest(
-            url=url,
+            url=target_url,
             output_dir=output,
             audio_quality=quality,
-            allow_playlist=playlist,
+            allow_playlist=effective_playlist,
             embed_thumbnail=embed_thumbnail,
             embed_metadata=embed_metadata,
         )

@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from musicdownloader.core.models import MediaInfo, TrackInfo
+from musicdownloader.core.models import MediaInfo, SearchResult, SearchResultItem, TrackInfo
 
 JobStatus = Literal["queued", "downloading", "postprocessing", "completed", "failed", "cancelled"]
 
@@ -62,6 +62,46 @@ class MediaInfoResponse(BaseModel):
             uploader=info.uploader,
             duration_seconds=info.duration_seconds,
             tracks=[TrackInfoResponse.from_domain(t) for t in info.tracks],
+        )
+
+
+class SearchResultItemResponse(BaseModel):
+    """Item retornado na busca textual do YouTube."""
+
+    video_id: str
+    title: str
+    url: str
+    uploader: str | None = None
+    duration_seconds: int | None = None
+    thumbnail_url: str | None = None
+    view_count: int | None = None
+
+    @classmethod
+    def from_domain(cls, item: SearchResultItem) -> SearchResultItemResponse:
+        return cls(
+            video_id=item.video_id,
+            title=item.title,
+            url=item.url,
+            uploader=item.uploader,
+            duration_seconds=item.duration_seconds,
+            thumbnail_url=item.thumbnail_url,
+            view_count=item.view_count,
+        )
+
+
+class SearchResponse(BaseModel):
+    """Resultado consolidado de uma busca no YouTube."""
+
+    query: str
+    count: int
+    items: list[SearchResultItemResponse]
+
+    @classmethod
+    def from_domain(cls, result: SearchResult) -> SearchResponse:
+        return cls(
+            query=result.query,
+            count=result.count,
+            items=[SearchResultItemResponse.from_domain(item) for item in result.items],
         )
 
 

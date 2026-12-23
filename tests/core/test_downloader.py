@@ -18,6 +18,7 @@ from musicdownloader.core.exceptions import (
     DownloadError,
     FfmpegNotFoundError,
     InvalidQualityError,
+    InvalidSearchQueryError,
     InvalidUrlError,
 )
 from musicdownloader.core.models import DownloadProgress, DownloadRequest
@@ -438,3 +439,77 @@ def test_download_cancels_mid_progress_and_cleans_partial_files(
     assert not partial_part.exists()
     assert not partial_ytdl.exists()
     assert existing_mp3.exists()
+
+
+def test_search_returns_normalized_results_and_uses_ytsearch_expression() -> None:
+    captured_opts: dict[str, Any] = {}
+    captured_calls: list[tuple[str, bool]] = []
+
+    def factory(opts: dict[str, Any]) -> FakeYoutubeDL:
+        captured_opts.update(opts)
+        fake = FakeYoutubeDL(
+            opts,
+            info_response={
+                "_type": "playlist",
+                "entries": [
+                    {
+                        "id": "vid001",
+                        "title": "Easy Lover",
+                        "uploader": "Philip Bailey",
+                        "duration": 287,
+                        "thumbnail": "https://i.ytimg.com/vi/vid001/hqdefault.jpg",
+                        "view_count": 1250000,
+                    },
+                    None,
+                    {
+                        "id": "vid002",
+                        "title": "Easy Lover (Live)",
+                        "channel": "Phil Collins",
+                        "duration": 310,
+                        "thumbnails": [
+                            {"url": "https://i.ytimg.com/vi/vid002/default.jpg"},
+                            {"url": "https://i.ytimg.com/vi/vid002/hqdefault.jpg"},
+                        ],
+                    },
+                    {"title": "Sem ID nem URL"},
+                ],
+            },
+        )
+        captured_calls.clear()
+        orig_extract = fake.extract_info
+
+        def _wrapped(url: str, download: bool = True) -> dict[str, Any] | None:
+            captured_calls.append((url, download))
+            return orig_extract(url, download=download)
+
+        fake.extract_info = _wrapped  # type: ignore[method-assign]
+        return fake
+
+    downloader = AudioDownloader(ydl_factory=factory)
+    result = downloader.search("  Easy   Lover  ", limit=5)
+
+    assert captured_calls == [("ytsearch5:Easy Lover", False)]
+    assert captured_opts["extract_flat"] == "in_playlist"
+    assert captured_opts["skip_download"] is True
+    assert result.query == "Easy Lover"
+    assert result.count == 2
+    assert result.items[0].url == "https://www.youtube.com/watch?v=vid001"
+    assert result.items[0].thumbnail_url == "https://i.ytimg.com/vi/vid001/hqdefault.jpg"
+    assert result.items[0].view_count == 1250000
+    assert result.items[1].uploader == "Phil Collins"
+    assert result.items[1].thumbnail_url == "https://i.ytimg.com/vi/vid002/hqdefault.jpg"
+
+
+def test_search_validates_inputs_and_wraps_yt_dlp_error() -> None:
+    downloader = AudioDownloader()
+    with pytest.raises(InvalidSearchQueryError):
+        downloader.search("   ")
+    with pytest.raises(InvalidSearchQueryError):
+        downloader.search("Queen", limit=0)
+
+    def failing_factory(opts: dict[str, Any]) -> FakeYoutubeDL:
+        return FakeYoutubeDL(opts, error=YtDlpDownloadError("Network timeout"))
+
+    failing = AudioDownloader(ydl_factory=failing_factory)
+    with pytest.raises(DownloadError, match="Falha ao pesquisar"):
+        failing.search("Queen")
