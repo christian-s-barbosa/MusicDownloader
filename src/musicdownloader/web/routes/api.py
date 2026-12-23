@@ -22,6 +22,7 @@ from musicdownloader.web.schemas import (
     CreateBatchDownloadRequest,
     CreateDownloadRequest,
     ExportZipRequest,
+    FileEntryResponse,
     HealthResponse,
     InfoRequest,
     JobListResponse,
@@ -29,6 +30,7 @@ from musicdownloader.web.schemas import (
     LibraryResponse,
     MediaInfoResponse,
     SearchResponse,
+    UpdateFileMetadataRequest,
 )
 from musicdownloader.web.storage import MediaStorage
 
@@ -229,6 +231,29 @@ async def list_files(request: Request) -> LibraryResponse:
         total_size_bytes=total_size,
         files=[item.to_response() for item in files],
     )
+
+
+@router.patch("/files/{relative_path:path}/metadata", response_model=FileEntryResponse)
+async def update_file_metadata(
+    relative_path: str,
+    payload: UpdateFileMetadataRequest,
+    request: Request,
+) -> FileEntryResponse:
+    """Atualiza tags ID3 (título, artista e álbum) de um MP3 no volume compartilhado."""
+    storage = _get_storage(request)
+    manager = _get_job_manager(request)
+    updated = await asyncio.to_thread(
+        storage.update_metadata,
+        relative_path,
+        title=payload.title,
+        artist=payload.artist,
+        album=payload.album,
+    )
+    manager.publish_event(
+        "files_changed",
+        {"action": "metadata_updated", "relative_path": updated.relative_path},
+    )
+    return updated.to_response()
 
 
 @router.get("/files/{relative_path:path}")

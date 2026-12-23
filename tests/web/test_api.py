@@ -35,6 +35,7 @@ from musicdownloader.core.validators import (
 )
 from musicdownloader.web.app import create_app
 from musicdownloader.web.repository import JobRepository
+from tests.mp3_factory import write_valid_mp3
 
 
 class FakeAudioDownloader(AudioDownloader):
@@ -762,3 +763,56 @@ def test_action_export_zip_folder_library_selected_and_errors(tmp_path: Path) ->
         bad_zip = client.get("/api/export/zip", params={"folder": "../segredo"})
         assert bad_zip.status_code == 400
         assert bad_zip.json()["error_code"] == "invalid_media_path"
+
+
+def test_action_update_file_metadata_in_root_and_playlist_folder(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, downloader=FakeAudioDownloader())
+
+    write_valid_mp3(
+        settings.output_dir / "Playlist Teste" / "01 - Faixa Suja.mp3",
+        duration_seconds=2.0,
+        title="Faixa (Official Video)",
+        artist="Canal X",
+    )
+    (settings.output_dir / "corrompido.mp3").write_bytes(b"invalid-bytes")
+
+    with TestClient(app) as client:
+        queue = app.state.job_manager.subscribe()
+        try:
+            resp = client.patch(
+                "/api/files/Playlist%20Teste/01%20-%20Faixa%20Suja.mp3/metadata",
+                json={
+                    "title": "Faixa Limpa",
+                    "artist": "Banda Oficial",
+                    "album": "Disco Ao Vivo",
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["title"] == "Faixa Limpa"
+            assert body["artist"] == "Banda Oficial"
+            assert body["album"] == "Disco Ao Vivo"
+            assert body["relative_path"] == "Playlist Teste/01 - Faixa Suja.mp3"
+
+            event = asyncio.run(asyncio.wait_for(queue.get(), timeout=1.0))
+            assert event is not None
+            assert event[0] == "files_changed"
+            assert event[1]["action"] == "metadata_updated"
+        finally:
+            app.state.job_manager.unsubscribe(queue)
+
+        # MP3 corrompido -> 422 media_metadata_error
+        corrupted = client.patch(
+            "/api/files/corrompido.mp3/metadata",
+            json={"title": "Tentativa"},
+        )
+        assert corrupted.status_code == 422
+        assert corrupted.json()["error_code"] == "media_metadata_error"
+
+        # Arquivo ausente -> 404; extensão inválida -> 400
+        assert (
+            client.patch("/api/files/nao-existe.mp3/metadata", json={"title": "A"}).status_code
+            == 404
+        )
+        assert client.patch("/api/files/notas.txt/metadata", json={"title": "A"}).status_code == 400

@@ -4,10 +4,12 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from mutagen.mp3 import MP3
 
 from musicdownloader.web.storage import (
     InvalidMediaPathError,
     MediaFileNotFoundError,
+    MediaMetadataError,
     MediaStorage,
     sanitize_archive_name,
 )
@@ -177,3 +179,66 @@ def test_storage_zip_rejects_traversal_and_missing_folders(tmp_path: Path) -> No
 
     with pytest.raises(MediaFileNotFoundError):
         storage.resolve_folder_files("inexistente")
+
+
+def test_storage_updates_id3_metadata_and_preserves_embedded_cover(tmp_path: Path) -> None:
+    storage = MediaStorage(tmp_path)
+    cover_data = b"\xff\xd8\xff\xe0FAKE-JPEG-COVER"
+    mp3_path = write_valid_mp3(
+        tmp_path / "suja.mp3",
+        duration_seconds=2.0,
+        title="Banda - Musica (Official Video 4K)",
+        artist="Canal Upload",
+        cover_bytes=cover_data,
+    )
+
+    updated = storage.update_metadata(
+        "suja.mp3",
+        title="Música Limpa",
+        artist="Artista Oficial",
+        album="Álbum Clássico",
+    )
+    assert updated.title == "Música Limpa"
+    assert updated.artist == "Artista Oficial"
+    assert updated.album == "Álbum Clássico"
+    assert updated.duration_seconds == 2
+
+    # Confirma persistência real no arquivo MP3 e preservação da capa (APIC)
+    reloaded = MP3(mp3_path)
+    assert reloaded.tags is not None
+    assert str(reloaded.tags["TIT2"]) == "Música Limpa"
+    assert str(reloaded.tags["TPE1"]) == "Artista Oficial"
+    assert str(reloaded.tags["TALB"]) == "Álbum Clássico"
+    apic_frames = reloaded.tags.getall("APIC")
+    assert len(apic_frames) == 1
+    assert apic_frames[0].data == cover_data
+
+    # Limpar artista/álbum remove os frames sem quebrar o título
+    cleared = storage.update_metadata("suja.mp3", title="Só Título", artist="  ", album=None)
+    assert cleared.title == "Só Título"
+    assert cleared.artist is None
+    assert cleared.album is None
+
+
+def test_storage_update_metadata_adds_tags_to_untagged_and_rejects_corrupted(
+    tmp_path: Path,
+) -> None:
+    storage = MediaStorage(tmp_path)
+    write_valid_mp3(tmp_path / "sem-tags.mp3", duration_seconds=1.0)
+
+    updated = storage.update_metadata(
+        "sem-tags.mp3",
+        title="Novo Título",
+        artist="Novo Artista",
+        album="Novo Álbum",
+    )
+    assert updated.title == "Novo Título"
+    assert updated.artist == "Novo Artista"
+    assert updated.album == "Novo Álbum"
+
+    with pytest.raises(MediaMetadataError):
+        storage.update_metadata("sem-tags.mp3", title="   ")
+
+    (tmp_path / "quebrado.mp3").write_bytes(b"not-valid-mp3")
+    with pytest.raises(MediaMetadataError):
+        storage.update_metadata("quebrado.mp3", title="Teste")

@@ -191,7 +191,7 @@
           id="fileSearch"
           class="search-input"
           type="search"
-          placeholder="Buscar por título, artista ou pasta de playlist..."
+          placeholder="Buscar por título, artista, álbum ou pasta..."
         />
 
         <div class="stack" id="filesList"></div>
@@ -221,6 +221,34 @@
         <a class="btn btn-secondary btn-sm" id="playerDownloadLink" href="#" download>Baixar MP3</a>
         <button type="button" class="icon-btn" id="playerCloseBtn" title="Fechar player" aria-label="Fechar player">&times;</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal de Edição de Tags ID3 -->
+  <div class="modal-backdrop" id="metadataModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="metadataModalTitle">
+      <h3 id="metadataModalTitle">Editar tags ID3</h3>
+      <p>Organize título, artista e álbum gravados no MP3 (a capa embutida é preservada).</p>
+      <div class="modal-path" id="metadataModalPath"></div>
+      <form id="metadataForm" class="modal-form" novalidate>
+        <label class="modal-field">
+          <span>Título *</span>
+          <input id="metaTitleInput" class="modal-input" type="text" maxlength="240" required />
+        </label>
+        <label class="modal-field">
+          <span>Artista</span>
+          <input id="metaArtistInput" class="modal-input" type="text" maxlength="240" placeholder="Ex.: Queen" />
+        </label>
+        <label class="modal-field">
+          <span>Álbum</span>
+          <input id="metaAlbumInput" class="modal-input" type="text" maxlength="240" placeholder="Ex.: A Night at the Opera" />
+        </label>
+        <div class="modal-error" id="metadataModalError" role="alert"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="cancelMetadataBtn">Cancelar</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="saveMetadataBtn">Salvar tags</button>
+        </div>
+      </form>
     </div>
   </div>
 

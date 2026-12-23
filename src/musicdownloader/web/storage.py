@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from mutagen import MutagenError
+from mutagen.id3 import TALB, TIT2, TPE1
 from mutagen.mp3 import MP3
 
 from musicdownloader.core.exceptions import MusicDownloaderError
@@ -24,6 +25,10 @@ class MediaFileNotFoundError(MusicDownloaderError):
     """Lançada quando um arquivo MP3 solicitado não existe no volume."""
 
 
+class MediaMetadataError(MusicDownloaderError):
+    """Lançada quando não é possível ler ou gravar tags ID3 em um arquivo MP3."""
+
+
 @dataclass(frozen=True, slots=True)
 class StoredAudioFile:
     """Metadados de um arquivo MP3 presente no volume de downloads."""
@@ -33,6 +38,7 @@ class StoredAudioFile:
     folder: str
     title: str
     artist: str | None
+    album: str | None
     duration_seconds: int | None
     bitrate_kbps: int | None
     size_bytes: int
@@ -45,6 +51,7 @@ class StoredAudioFile:
             folder=self.folder,
             title=self.title,
             artist=self.artist,
+            album=self.album,
             duration_seconds=self.duration_seconds,
             bitrate_kbps=self.bitrate_kbps,
             size_bytes=self.size_bytes,
@@ -66,17 +73,20 @@ def sanitize_archive_name(raw_name: str | None, *, fallback: str = "musicdownloa
     return f"{cleaned[:100]}.zip"
 
 
-def _read_mp3_metadata(filepath: Path) -> tuple[str, str | None, int | None, int | None]:
-    """Lê título, artista, duração e bitrate de um MP3 com fallback seguro."""
+def _read_mp3_metadata(
+    filepath: Path,
+) -> tuple[str, str | None, str | None, int | None, int | None]:
+    """Lê título, artista, álbum, duração e bitrate de um MP3 com fallback seguro."""
     fallback_title = filepath.stem
     try:
         audio = MP3(filepath)
     except MutagenError, OSError, ValueError:
-        return fallback_title, None, None, None
+        return fallback_title, None, None, None, None
 
     tags = audio.tags
     title = fallback_title
     artist: str | None = None
+    album: str | None = None
     if tags is not None:
         raw_title = tags.get("TIT2")
         if raw_title and str(raw_title).strip():
@@ -84,6 +94,9 @@ def _read_mp3_metadata(filepath: Path) -> tuple[str, str | None, int | None, int
         raw_artist = tags.get("TPE1")
         if raw_artist and str(raw_artist).strip():
             artist = str(raw_artist).strip()
+        raw_album = tags.get("TALB")
+        if raw_album and str(raw_album).strip():
+            album = str(raw_album).strip()
 
     duration_seconds: int | None = None
     bitrate_kbps: int | None = None
@@ -93,7 +106,7 @@ def _read_mp3_metadata(filepath: Path) -> tuple[str, str | None, int | None, int
         if getattr(audio.info, "bitrate", None):
             bitrate_kbps = int(round(audio.info.bitrate / 1000))
 
-    return title, artist, duration_seconds, bitrate_kbps
+    return title, artist, album, duration_seconds, bitrate_kbps
 
 
 class MediaStorage:
@@ -165,7 +178,7 @@ class MediaStorage:
 
             rel = path.relative_to(base)
             folder = rel.parent.as_posix() if rel.parent != Path(".") else ""
-            title, artist, duration_seconds, bitrate_kbps = _read_mp3_metadata(path)
+            title, artist, album, duration_seconds, bitrate_kbps = _read_mp3_metadata(path)
             modified_at = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
 
             entries.append(
@@ -175,6 +188,7 @@ class MediaStorage:
                     folder=folder,
                     title=title,
                     artist=artist,
+                    album=album,
                     duration_seconds=duration_seconds,
                     bitrate_kbps=bitrate_kbps,
                     size_bytes=size_bytes,
@@ -182,6 +196,69 @@ class MediaStorage:
                 )
             )
         return entries
+
+    def update_metadata(
+        self,
+        relative_path: str,
+        *,
+        title: str,
+        artist: str | None = None,
+        album: str | None = None,
+    ) -> StoredAudioFile:
+        """Atualiza tags ID3 (TIT2, TPE1, TALB) de um MP3 preservando capa e demais frames."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise MediaMetadataError("O título da faixa não pode ficar vazio.")
+        clean_artist = artist.strip() if artist is not None else ""
+        clean_album = album.strip() if album is not None else ""
+
+        target = self.resolve_safe_path(relative_path)
+        try:
+            audio = MP3(target)
+        except (MutagenError, OSError, ValueError) as exc:
+            raise MediaMetadataError(
+                f"Arquivo MP3 inválido ou corrompido para edição de tags: '{relative_path}'."
+            ) from exc
+
+        if audio.tags is None:
+            audio.add_tags()
+        assert audio.tags is not None
+
+        audio.tags.delall("TIT2")
+        audio.tags.add(TIT2(encoding=3, text=clean_title))
+
+        audio.tags.delall("TPE1")
+        if clean_artist:
+            audio.tags.add(TPE1(encoding=3, text=clean_artist))
+
+        audio.tags.delall("TALB")
+        if clean_album:
+            audio.tags.add(TALB(encoding=3, text=clean_album))
+
+        try:
+            audio.save()
+        except (MutagenError, OSError) as exc:
+            raise MediaMetadataError(f"Não foi possível salvar as tags ID3: {exc}") from exc
+
+        base = self._output_dir.resolve()
+        rel = target.relative_to(base)
+        folder = rel.parent.as_posix() if rel.parent != Path(".") else ""
+        stat = target.stat()
+        read_title, read_artist, read_album, duration_seconds, bitrate_kbps = _read_mp3_metadata(
+            target
+        )
+        return StoredAudioFile(
+            relative_path=rel.as_posix(),
+            filename=target.name,
+            folder=folder,
+            title=read_title,
+            artist=read_artist,
+            album=read_album,
+            duration_seconds=duration_seconds,
+            bitrate_kbps=bitrate_kbps,
+            size_bytes=stat.st_size,
+            modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+        )
 
     def delete_file(self, relative_path: str) -> str:
         """Exclui um arquivo .mp3 do volume e remove subpastas vazias criadas por playlists."""

@@ -243,10 +243,19 @@ class FileEntryResponse(BaseModel):
     folder: str
     title: str
     artist: str | None = None
+    album: str | None = None
     duration_seconds: int | None = None
     bitrate_kbps: int | None = None
     size_bytes: int
     modified_at: str
+
+
+class UpdateFileMetadataRequest(BaseModel):
+    """Payload para atualizar tags ID3 de um arquivo MP3 na biblioteca."""
+
+    title: str = Field(..., min_length=1, max_length=240, description="Título da faixa (TIT2).")
+    artist: str | None = Field(default=None, max_length=240, description="Artista (TPE1).")
+    album: str | None = Field(default=None, max_length=240, description="Álbum (TALB).")
 
 
 class LibraryResponse(BaseModel):
