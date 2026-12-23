@@ -25,3 +25,7 @@ class FfmpegNotFoundError(MusicDownloaderError):
 
 class DownloadError(MusicDownloaderError):
     """Lançada quando ocorre falha ao consultar ou baixar o áudio."""
+
+
+class DownloadCancelledError(MusicDownloaderError):
+    """Lançada quando um download em andamento é cancelado pelo usuário."""

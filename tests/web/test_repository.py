@@ -125,3 +125,26 @@ def test_repository_delete_and_clear_only_finished_jobs(tmp_path: Path) -> None:
     assert cleared == 1
     assert repo.get_job("failed1") is None
     assert repo.get_job("running1") is not None
+
+
+def test_repository_marks_cancelled_and_allows_cleanup(tmp_path: Path) -> None:
+    repo = JobRepository(tmp_path / "jobs.db")
+    repo.initialize()
+
+    repo.create_job(
+        job_id="cancel1",
+        url="https://youtu.be/333",
+        title="Para Cancelar",
+        audio_quality="192",
+        allow_playlist=False,
+        embed_thumbnail=True,
+        embed_metadata=True,
+    )
+    cancelled = repo.mark_cancelled("cancel1")
+    assert cancelled is not None
+    assert cancelled.status == "cancelled"
+    assert cancelled.stage == "Cancelado"
+    assert cancelled.finished_at is not None
+
+    assert repo.delete_job("cancel1") is True
+    assert repo.get_job("cancel1") is None

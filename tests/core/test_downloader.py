@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from musicdownloader.core.downloader import (
     ensure_ffmpeg_available,
 )
 from musicdownloader.core.exceptions import (
+    DownloadCancelledError,
     DownloadError,
     FfmpegNotFoundError,
     InvalidQualityError,
@@ -353,3 +355,86 @@ def test_download_wraps_yt_dlp_download_error(
         downloader.download(
             DownloadRequest(url="https://www.youtube.com/watch?v=abc123", output_dir=tmp_path)
         )
+
+
+def test_download_raises_cancelled_immediately_when_event_already_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/tools/ffmpeg.exe")
+    called = False
+
+    def factory(opts: dict[str, Any]) -> FakeYoutubeDL:
+        nonlocal called
+        called = True
+        return FakeYoutubeDL(opts)
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    downloader = AudioDownloader(ydl_factory=factory)
+    with pytest.raises(DownloadCancelledError):
+        downloader.download(
+            DownloadRequest(url="https://www.youtube.com/watch?v=abc123", output_dir=tmp_path),
+            cancel_event=cancel_event,
+        )
+    assert called is False
+
+
+def test_download_cancels_mid_progress_and_cleans_partial_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/tools/ffmpeg.exe")
+    cancel_event = threading.Event()
+
+    existing_mp3 = tmp_path / "Already Done.mp3"
+    existing_mp3.write_bytes(b"mp3-ok")
+
+    partial_base = tmp_path / "In Progress.webm"
+    partial_part = Path(f"{partial_base}.part")
+    partial_ytdl = Path(f"{partial_base}.ytdl")
+    partial_part.write_bytes(b"partial-chunk")
+    partial_ytdl.write_bytes(b"ytdl-meta")
+
+    def factory(opts: dict[str, Any]) -> FakeYoutubeDL:
+        return FakeYoutubeDL(
+            opts,
+            progress_events=[
+                {
+                    "status": "downloading",
+                    "filename": str(partial_base),
+                    "tmpfilename": str(partial_part),
+                    "downloaded_bytes": 100,
+                    "total_bytes": 1000,
+                    "info_dict": {"title": "In Progress"},
+                },
+                {
+                    "status": "downloading",
+                    "filename": str(partial_base),
+                    "tmpfilename": str(partial_part),
+                    "downloaded_bytes": 500,
+                    "total_bytes": 1000,
+                    "info_dict": {"title": "In Progress"},
+                },
+            ],
+        )
+
+    received: list[DownloadProgress] = []
+
+    def _on_progress(event: DownloadProgress) -> None:
+        received.append(event)
+        cancel_event.set()
+
+    downloader = AudioDownloader(ydl_factory=factory)
+    with pytest.raises(DownloadCancelledError):
+        downloader.download(
+            DownloadRequest(url="https://www.youtube.com/watch?v=abc123", output_dir=tmp_path),
+            on_progress=_on_progress,
+            cancel_event=cancel_event,
+        )
+
+    assert len(received) == 1
+    assert not partial_part.exists()
+    assert not partial_ytdl.exists()
+    assert existing_mp3.exists()

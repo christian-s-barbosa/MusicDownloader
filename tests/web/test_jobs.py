@@ -9,7 +9,7 @@ import pytest
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
-from musicdownloader.core.exceptions import DownloadError
+from musicdownloader.core.exceptions import DownloadCancelledError, DownloadError
 from musicdownloader.core.models import (
     DownloadedTrack,
     DownloadProgress,
@@ -46,6 +46,8 @@ class ControlledDownloader(AudioDownloader):
         self,
         request: DownloadRequest,
         on_progress: ProgressCallback | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
         with self._lock:
             self.active_now += 1
@@ -57,6 +59,9 @@ class ControlledDownloader(AudioDownloader):
         try:
             if self._gate is not None:
                 self._gate.wait(timeout=3.0)
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelledError("Download cancelado pelo usuário.")
 
             if self._mode == "error":
                 raise DownloadError("Erro de rede simulado.")
@@ -303,4 +308,68 @@ def test_job_manager_missing_job_raises_not_found(tmp_path: Path) -> None:
     with pytest.raises(JobNotFoundError):
         manager.retry_job("inexistente")
     with pytest.raises(JobNotFoundError):
+        manager.cancel_job("inexistente")
+    with pytest.raises(JobNotFoundError):
         manager.delete_job("inexistente")
+
+
+def test_job_manager_cancels_queued_and_running_jobs_and_emits_sse(tmp_path: Path) -> None:
+    async def _scenario() -> list[tuple[str, dict[str, object]]]:
+        gate = threading.Event()
+        started = threading.Event()
+        downloader = ControlledDownloader(gate=gate, started_event=started, mode="single")
+        manager = _build_manager(tmp_path, downloader, max_concurrent=1)
+        manager.start(asyncio.get_running_loop())
+        queue = manager.subscribe()
+        events: list[tuple[str, dict[str, object]]] = []
+        try:
+            job_running = manager.enqueue(
+                CreateDownloadRequest(url="https://www.youtube.com/watch?v=running0001")
+            )
+            assert started.wait(timeout=2.0)
+
+            job_queued = manager.enqueue(
+                CreateDownloadRequest(url="https://www.youtube.com/watch?v=queued00002")
+            )
+
+            # 1. Cancelamento de job ainda na fila deve ser imediato
+            cancelled_queued = manager.cancel_job(job_queued.id)
+            assert cancelled_queued.status == "cancelled"
+            assert cancelled_queued.stage == "Cancelado"
+
+            # 2. Cancelamento de job em execução sinaliza "Cancelando..." e encerra limpo
+            cancelling = manager.cancel_job(job_running.id)
+            assert cancelling.stage == "Cancelando..."
+            gate.set()
+
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if manager.get_job(job_running.id).status == "cancelled":
+                    break
+                await asyncio.sleep(0.05)
+
+            assert manager.get_job(job_running.id).status == "cancelled"
+
+            # Drena eventos SSE publicados
+            await asyncio.sleep(0.05)
+            while not queue.empty():
+                item = queue.get_nowait()
+                if item is not None:
+                    events.append(item)
+
+            # Retry em job cancelado deve funcionar e concluir
+            retried = manager.retry_job(job_running.id)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if manager.get_job(retried.id).status == "completed":
+                    break
+                await asyncio.sleep(0.05)
+            assert manager.get_job(retried.id).status == "completed"
+        finally:
+            manager.unsubscribe(queue)
+            manager.shutdown()
+        return events
+
+    events = asyncio.run(_scenario())
+    cancelled_ids = {payload["id"] for name, payload in events if name == "job_cancelled"}
+    assert len(cancelled_ids) == 2

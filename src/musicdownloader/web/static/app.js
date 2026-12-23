@@ -196,7 +196,9 @@
     const filtered = state.jobs.filter((job) => {
       if (state.currentFilter === "active") return ACTIVE_STATUSES.has(job.status);
       if (state.currentFilter === "completed") return job.status === "completed";
-      if (state.currentFilter === "failed") return job.status === "failed";
+      if (state.currentFilter === "failed") {
+        return job.status === "failed" || job.status === "cancelled";
+      }
       return true;
     });
 
@@ -219,6 +221,7 @@
             postprocessing: "Processando",
             completed: "Concluído",
             failed: "Falhou",
+            cancelled: "Cancelado",
           }[job.status] || job.status;
 
         const pct = Math.max(0, Math.min(100, Math.round(job.percent || 0)));
@@ -292,12 +295,17 @@
               <span class="path-hint" title="${escapeHtml(pathLabel)}">${escapeHtml(pathLabel)}</span>
               <div class="job-actions">
                 ${
+                  isActive
+                    ? `<button type="button" class="btn btn-cancel btn-sm" data-action="cancel-job" data-job-id="${escapeHtml(job.id)}" ${job.stage === "Cancelando..." ? "disabled" : ""}>${job.stage === "Cancelando..." ? "Cancelando..." : "✕ Cancelar"}</button>`
+                    : ""
+                }
+                ${
                   job.status === "completed" && firstTrack
                     ? `<button type="button" class="btn btn-secondary btn-sm" data-action="play-path" data-path="${escapeHtml(firstTrack.relative_path)}">▶ Ouvir</button>`
                     : ""
                 }
                 ${
-                  job.status === "failed"
+                  job.status === "failed" || job.status === "cancelled"
                     ? `<button type="button" class="btn btn-primary btn-sm" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">↻ Tentar novamente</button>`
                     : ""
                 }
@@ -569,6 +577,12 @@
       showToast(`Falha no download: ${job.title}`, "danger");
     });
 
+    es.addEventListener("job_cancelled", (event) => {
+      const job = JSON.parse(event.data);
+      upsertJob(job);
+      showToast(`Download cancelado: ${job.title}`, "warn");
+    });
+
     es.addEventListener("job_deleted", (event) => {
       const payload = JSON.parse(event.data);
       state.jobs = state.jobs.filter((item) => item.id !== payload.id);
@@ -760,6 +774,20 @@
 
     if (action === "play-path") {
       playByRelativePath(target.dataset.path);
+    } else if (action === "cancel-job") {
+      const jobId = target.dataset.jobId;
+      target.disabled = true;
+      target.textContent = "Cancelando...";
+      try {
+        const updated = await apiRequest(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, {
+          method: "POST",
+        });
+        upsertJob(updated);
+      } catch (err) {
+        target.disabled = false;
+        target.textContent = "✕ Cancelar";
+        showToast(err.message, "danger");
+      }
     } else if (action === "retry-job") {
       const jobId = target.dataset.jobId;
       try {

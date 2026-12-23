@@ -111,7 +111,7 @@ def _row_to_record(row: sqlite3.Row) -> JobRecord:
     tracks = tuple(DownloadedTrackResponse.model_validate(item) for item in raw_tracks)
     failures = tuple(FailedTrackResponse.model_validate(item) for item in raw_failures)
     status = cast(
-        Literal["queued", "downloading", "postprocessing", "completed", "failed"],
+        Literal["queued", "downloading", "postprocessing", "completed", "failed", "cancelled"],
         row["status"],
     )
     return JobRecord(
@@ -312,6 +312,24 @@ class JobRepository:
                     """,
                     (error_message, now, now, job_id),
                 )
+            row = conn.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_record(row) if row is not None else None
+
+    def mark_cancelled(self, job_id: str) -> JobRecord | None:
+        now = _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE download_jobs
+                SET status = 'cancelled',
+                    stage = 'Cancelado',
+                    error_message = NULL,
+                    updated_at = ?,
+                    finished_at = ?
+                WHERE id = ?
+                """,
+                (now, now, job_id),
+            )
             row = conn.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
         return _row_to_record(row) if row is not None else None
 
