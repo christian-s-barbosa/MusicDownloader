@@ -75,9 +75,9 @@ docker compose run --rm cli "https://www.youtube.com/watch?v=JkRKT6T0QLg"
 
 Por padrão, o serviço monta `./downloads` em `/downloads`, mantendo o diretório limpo **somente com arquivos `.mp3`** (o banco SQLite fica isolado no volume `musicdownloader_data` em `/data`). Você também pode apontar `MUSICDOWNLOADER_DOWNLOADS_VOLUME` para outra pasta do host ou para um volume Docker compartilhado.
 
-### Stack completa para Homelab (MusicDownloader + Navidrome + Tailscale)
+### Stack completa para Homelab (MusicDownloader + Navidrome + CasaOS + Tailscale)
 
-Quer transformar o projeto no seu servidor pessoal de streaming (com download offline no celular via **Symfonium**)? Use a imagem publicada no GHCR (`ghcr.io/christian-s-barbosa/musicdownloader:latest`, multi-arch `amd64` + `arm64`) junto com o [docker-compose.homelab.yml](docker-compose.homelab.yml) seguindo o passo a passo em **[docs/homelab.md](docs/homelab.md)**.
+Quer transformar o projeto no seu servidor pessoal de streaming (com download offline e sem anúncios no celular via **Tempus**)? Use a imagem publicada no GHCR (`ghcr.io/christian-s-barbosa/musicdownloader:latest`, multi-arch `amd64` + `arm64`) junto com o [docker-compose.homelab.yml](docker-compose.homelab.yml) seguindo o passo a passo em **[docs/homelab.md](docs/homelab.md)** (incluindo importação pronta para **CasaOS**).
 
 ### Variáveis de ambiente
 

@@ -1,6 +1,6 @@
 [project]
 name = "musicdownloader"
-version = "0.1.0"
+version = "1.0.0"
 description = "Sistema em Python para baixar áudio do YouTube em MP3 (CLI evolutiva para servidor local)"
 readme = "README.md"
 authors = [

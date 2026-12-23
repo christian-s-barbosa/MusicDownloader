@@ -28,7 +28,7 @@ type HttpFetcher = Callable[[str, float], bytes]
 def _default_http_fetcher(url: str, timeout: float) -> bytes:
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "MusicDownloader/0.2"},
+        headers={"User-Agent": "MusicDownloader/1.0"},
         method="GET",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
