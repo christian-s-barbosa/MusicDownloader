@@ -25,14 +25,23 @@
     pendingDeletePath: null,
     eventSource: null,
     hasConnectedOnce: false,
+    batchMode: false,
   };
 
   // Referências DOM
+  const singleUrlRow = document.getElementById("singleUrlRow");
   const urlInput = document.getElementById("urlInput");
   const clearInputBtn = document.getElementById("clearInputBtn");
   const inspectBtn = document.getElementById("inspectBtn");
   const submitBtn = document.getElementById("submitBtn");
   const downloadForm = document.getElementById("downloadForm");
+  const batchToggleBtn = document.getElementById("batchToggleBtn");
+  const batchPanel = document.getElementById("batchPanel");
+  const batchInput = document.getElementById("batchInput");
+  const batchCount = document.getElementById("batchCount");
+  const clearBatchBtn = document.getElementById("clearBatchBtn");
+  const batchSubmitBtn = document.getElementById("batchSubmitBtn");
+  const exportZipBtn = document.getElementById("exportZipBtn");
   const playlistToggle = document.getElementById("playlistToggle");
   const thumbToggle = document.getElementById("thumbToggle");
   const metaToggle = document.getElementById("metaToggle");
@@ -143,6 +152,75 @@
     if (!submitBtn.disabled) {
       submitBtn.textContent = isSearchMode ? "Buscar no YouTube" : "Baixar MP3";
     }
+  }
+
+  function parseBatchLines(text) {
+    return String(text || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+  }
+
+  function updateBatchCount() {
+    const lines = parseBatchLines(batchInput.value);
+    batchCount.textContent = `${lines.length} URL(s)`;
+  }
+
+  function setBatchMode(enabled) {
+    state.batchMode = Boolean(enabled);
+    singleUrlRow.hidden = state.batchMode;
+    batchPanel.hidden = !state.batchMode;
+    batchToggleBtn.textContent = state.batchMode ? "Modo único" : "Lote (várias URLs)";
+    clearFormError();
+    if (state.batchMode) {
+      previewBox.classList.remove("visible");
+      searchResultsBox.classList.remove("visible");
+      updateBatchCount();
+      batchInput.focus();
+    } else {
+      updateInputMode();
+      urlInput.focus();
+    }
+  }
+
+  function parseContentDispositionFilename(disposition, fallbackName) {
+    const utf8Match = disposition.match(/filename\*=utf-8''([^;]+)/i);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        // segue para fallback simples
+      }
+    }
+    const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
+    return plainMatch && plainMatch[1] ? plainMatch[1].trim() : fallbackName;
+  }
+
+  async function downloadZipFromEndpoint(endpoint, fetchOptions = {}, fallbackName = "musicdownloader.zip") {
+    const response = await fetch(endpoint, fetchOptions);
+    if (!response.ok) {
+      let detail = `Erro HTTP ${response.status} ao gerar arquivo .zip.`;
+      try {
+        const data = await response.json();
+        if (data && typeof data.detail === "string") detail = data.detail;
+      } catch {
+        // mantém mensagem padrão
+      }
+      throw new Error(detail);
+    }
+
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const filename = parseContentDispositionFilename(disposition, fallbackName);
+
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   }
 
   function formatRelativeTime(isoString) {
@@ -360,6 +438,11 @@
                     : ""
                 }
                 ${
+                  job.status === "completed" && job.tracks && job.tracks.length > 1
+                    ? `<button type="button" class="btn btn-secondary btn-sm" data-action="export-job-zip" data-job-id="${escapeHtml(job.id)}">⬇ .zip</button>`
+                    : ""
+                }
+                ${
                   job.status === "failed" || job.status === "cancelled"
                     ? `<button type="button" class="btn btn-primary btn-sm" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">↻ Tentar novamente</button>`
                     : ""
@@ -392,6 +475,10 @@
     filesCount.textContent = String(state.files.length);
     document.getElementById("tabFilesBtn").textContent = `Biblioteca (${state.files.length})`;
     volumeStatsPill.textContent = `${state.outputDir} • ${state.files.length} MP3 • ${formatBytes(state.totalSizeBytes)}`;
+    exportZipBtn.disabled = filtered.length === 0;
+    exportZipBtn.title = query
+      ? `Exportar ${filtered.length} MP3(s) filtrado(s) em .zip`
+      : "Exportar toda a biblioteca em .zip";
 
     if (!filtered.length) {
       filesList.innerHTML = `
@@ -832,12 +919,86 @@
     }
   }
 
+  async function handleSubmitBatch() {
+    const urls = parseBatchLines(batchInput.value);
+    if (!urls.length) {
+      showFormError("Cole ao menos uma URL do YouTube no campo de lote.");
+      return;
+    }
+
+    clearFormError();
+    batchSubmitBtn.disabled = true;
+    batchSubmitBtn.textContent = "Enfileirando...";
+
+    try {
+      const result = await apiRequest("/api/downloads/batch", {
+        method: "POST",
+        body: JSON.stringify({
+          urls,
+          audio_quality: state.selectedQuality,
+          allow_playlist: playlistToggle.checked,
+          embed_thumbnail: thumbToggle.checked,
+          embed_metadata: metaToggle.checked,
+        }),
+      });
+
+      (result.jobs || []).forEach((job) => upsertJob(job));
+
+      if (result.rejected_count > 0) {
+        batchInput.value = result.rejected.map((item) => item.url).join("\n");
+        updateBatchCount();
+        showFormError(
+          `${result.created_count} download(s) enfileirado(s), mas ${result.rejected_count} URL(s) foram rejeitadas e mantidas abaixo para correção.`,
+        );
+        showToast(`${result.created_count} item(ns) adicionado(s) à fila`, "warn");
+      } else {
+        batchInput.value = "";
+        updateBatchCount();
+        showToast(`${result.created_count} download(s) adicionado(s) à fila`);
+      }
+    } catch (err) {
+      showFormError(err.message);
+    } finally {
+      batchSubmitBtn.disabled = false;
+      batchSubmitBtn.textContent = "Baixar lote";
+    }
+  }
+
   // Event Listeners
   urlInput.addEventListener("input", () => {
     clearInputBtn.classList.toggle("visible", Boolean(urlInput.value));
     clearFormError();
     updateInputMode();
   });
+
+  urlInput.addEventListener("paste", (event) => {
+    const pasted = event.clipboardData ? event.clipboardData.getData("text") : "";
+    if (pasted && /\r?\n/.test(pasted.trim())) {
+      event.preventDefault();
+      batchInput.value = pasted.trim();
+      urlInput.value = "";
+      clearInputBtn.classList.remove("visible");
+      setBatchMode(true);
+    }
+  });
+
+  batchToggleBtn.addEventListener("click", () => {
+    setBatchMode(!state.batchMode);
+  });
+
+  batchInput.addEventListener("input", () => {
+    clearFormError();
+    updateBatchCount();
+  });
+
+  clearBatchBtn.addEventListener("click", () => {
+    batchInput.value = "";
+    clearFormError();
+    updateBatchCount();
+    batchInput.focus();
+  });
+
+  batchSubmitBtn.addEventListener("click", handleSubmitBatch);
 
   clearInputBtn.addEventListener("click", () => {
     urlInput.value = "";
@@ -941,6 +1102,47 @@
     showToast("Lista de arquivos atualizada");
   });
 
+  exportZipBtn.addEventListener("click", async () => {
+    const query = fileSearch.value.trim().toLowerCase();
+    const filtered = state.files.filter((file) => {
+      if (!query) return true;
+      return (
+        file.title.toLowerCase().includes(query) ||
+        (file.artist || "").toLowerCase().includes(query) ||
+        file.folder.toLowerCase().includes(query) ||
+        file.filename.toLowerCase().includes(query)
+      );
+    });
+    if (!filtered.length) return;
+
+    exportZipBtn.disabled = true;
+    exportZipBtn.textContent = "Gerando .zip...";
+    try {
+      if (query) {
+        await downloadZipFromEndpoint(
+          "/api/export/zip",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              relative_paths: filtered.map((f) => f.relative_path),
+              archive_name: `busca-${query}`,
+            }),
+          },
+          "musicdownloader-selecao.zip",
+        );
+      } else {
+        await downloadZipFromEndpoint("/api/export/zip", {}, "musicdownloader-biblioteca.zip");
+      }
+      showToast("Arquivo .zip gerado com sucesso");
+    } catch (err) {
+      showToast(err.message, "danger");
+    } finally {
+      exportZipBtn.textContent = "⬇ Baixar .zip";
+      renderFiles();
+    }
+  });
+
   // Event delegation para lista de jobs
   jobsList.addEventListener("click", async (event) => {
     const target = event.target.closest("[data-action]");
@@ -949,6 +1151,31 @@
 
     if (action === "play-path") {
       playByRelativePath(target.dataset.path);
+    } else if (action === "export-job-zip") {
+      const job = state.jobs.find((item) => item.id === target.dataset.jobId);
+      if (!job || !job.tracks || !job.tracks.length) return;
+      target.disabled = true;
+      target.textContent = "Gerando...";
+      try {
+        await downloadZipFromEndpoint(
+          "/api/export/zip",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              relative_paths: job.tracks.map((t) => t.relative_path),
+              archive_name: job.title,
+            }),
+          },
+          "playlist.zip",
+        );
+        showToast(`Playlist exportada em .zip: ${job.title}`);
+      } catch (err) {
+        showToast(err.message, "danger");
+      } finally {
+        target.disabled = false;
+        target.textContent = "⬇ .zip";
+      }
     } else if (action === "cancel-job") {
       const jobId = target.dataset.jobId;
       target.disabled = true;

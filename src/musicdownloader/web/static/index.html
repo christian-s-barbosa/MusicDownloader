@@ -43,11 +43,14 @@
         <div class="section-title">
           <span>Novo download</span>
         </div>
-        <span class="mono destination-hint" id="destinationHint">Destino: downloads</span>
+        <div class="form-top-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="batchToggleBtn">Lote (várias URLs)</button>
+          <span class="mono destination-hint" id="destinationHint">Destino: downloads</span>
+        </div>
       </div>
 
       <form id="downloadForm" novalidate>
-        <div class="url-row">
+        <div class="url-row" id="singleUrlRow">
           <div class="url-input-wrap">
             <input
               id="urlInput"
@@ -61,6 +64,22 @@
           </div>
           <button type="button" class="btn btn-secondary" id="inspectBtn">Consultar</button>
           <button type="submit" class="btn btn-primary" id="submitBtn">Baixar MP3</button>
+        </div>
+
+        <div class="batch-panel" id="batchPanel" hidden>
+          <textarea
+            id="batchInput"
+            class="batch-input"
+            rows="4"
+            placeholder="Cole uma URL do YouTube por linha (até 50 URLs; linhas vazias e comentários com # são ignorados)..."
+          ></textarea>
+          <div class="batch-footer">
+            <span class="mono batch-count" id="batchCount">0 URL(s)</span>
+            <div class="batch-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="clearBatchBtn">Limpar</button>
+              <button type="button" class="btn btn-primary btn-sm" id="batchSubmitBtn">Baixar lote</button>
+            </div>
+          </div>
         </div>
 
         <div class="form-controls">
@@ -162,7 +181,10 @@
             <span>Biblioteca do Volume</span>
             <span class="count-badge mono" id="filesCount">0</span>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" id="refreshFilesBtn">Atualizar</button>
+          <div class="panel-header-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="exportZipBtn" disabled>⬇ Baixar .zip</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="refreshFilesBtn">Atualizar</button>
+          </div>
         </div>
 
         <input

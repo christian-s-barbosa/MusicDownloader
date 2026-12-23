@@ -12,7 +12,11 @@ from typing import Any
 
 from musicdownloader.core.config import AppSettings
 from musicdownloader.core.downloader import AudioDownloader
-from musicdownloader.core.exceptions import DownloadCancelledError, MusicDownloaderError
+from musicdownloader.core.exceptions import (
+    DownloadCancelledError,
+    InvalidUrlError,
+    MusicDownloaderError,
+)
 from musicdownloader.core.models import DownloadProgress, DownloadRequest
 from musicdownloader.core.validators import (
     is_direct_playlist_url,
@@ -21,6 +25,10 @@ from musicdownloader.core.validators import (
 )
 from musicdownloader.web.repository import JobRecord, JobRepository
 from musicdownloader.web.schemas import (
+    MAX_BATCH_URLS,
+    BatchDownloadResponse,
+    BatchRejectedItem,
+    CreateBatchDownloadRequest,
     CreateDownloadRequest,
     DownloadedTrackResponse,
     FailedTrackResponse,
@@ -275,6 +283,62 @@ class JobManager:
         with self._lock:
             self._futures[job_id] = future
         return response
+
+    def enqueue_batch(self, payload: CreateBatchDownloadRequest) -> BatchDownloadResponse:
+        """Valida e enfileira múltiplas URLs como jobs independentes na fila."""
+        raw_quality = payload.audio_quality or self._settings.default_quality
+        validated_quality = validate_audio_quality(raw_quality)
+
+        normalized_urls: list[str] = []
+        seen: set[str] = set()
+        for raw_entry in payload.urls:
+            cleaned = raw_entry.strip()
+            if not cleaned or cleaned.startswith("#"):
+                continue
+            if cleaned in seen:
+                continue
+            seen.add(cleaned)
+            normalized_urls.append(cleaned)
+
+        if not normalized_urls:
+            raise InvalidUrlError("Informe ao menos uma URL do YouTube para o download em lote.")
+
+        if len(normalized_urls) > MAX_BATCH_URLS:
+            raise InvalidUrlError(
+                f"O lote permite no máximo {MAX_BATCH_URLS} URLs por envio "
+                f"(recebidas: {len(normalized_urls)})."
+            )
+
+        jobs: list[JobResponse] = []
+        rejected: list[BatchRejectedItem] = []
+
+        for candidate_url in normalized_urls:
+            try:
+                job = self.enqueue(
+                    CreateDownloadRequest(
+                        url=candidate_url,
+                        audio_quality=validated_quality,
+                        allow_playlist=payload.allow_playlist,
+                        embed_thumbnail=payload.embed_thumbnail,
+                        embed_metadata=payload.embed_metadata,
+                    )
+                )
+                jobs.append(job)
+            except InvalidUrlError as exc:
+                rejected.append(BatchRejectedItem(url=candidate_url, reason=str(exc)))
+
+        if not jobs:
+            first_reason = rejected[0].reason if rejected else "Nenhuma URL válida informada."
+            raise InvalidUrlError(
+                f"Nenhuma URL válida do YouTube encontrada no lote. Exemplo: {first_reason}"
+            )
+
+        return BatchDownloadResponse(
+            created_count=len(jobs),
+            rejected_count=len(rejected),
+            jobs=jobs,
+            rejected=rejected,
+        )
 
     def cancel_job(self, job_id: str) -> JobResponse:
         """Cancela um download na fila (imediato) ou sinaliza parada limpa se em execução."""

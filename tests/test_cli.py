@@ -399,3 +399,69 @@ def test_cli_search_interactive_cancel_and_pick_without_search_error(
     invalid_flag = runner.invoke(cli.app, ["https://youtu.be/v1", "--pick", "1"])
     assert invalid_flag.exit_code == 1
     assert "--pick" in invalid_flag.output
+
+
+def test_cli_batch_file_and_multiple_urls_handles_partial_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch_txt = tmp_path / "urls.txt"
+    batch_txt.write_text(
+        "# Minhas musicas\n"
+        "\n"
+        "https://www.youtube.com/watch?v=ok001\n"
+        "https://example.com/invalida\n"
+        "https://www.youtube.com/watch?v=ok001\n",
+        encoding="utf-8",
+    )
+    called_urls: list[str] = []
+
+    class FakeDownloader:
+        def download(
+            self,
+            request: DownloadRequest,
+            on_progress: ProgressCallback | None = None,
+        ) -> DownloadResult:
+            called_urls.append(request.url)
+            if "example.com" in request.url:
+                raise InvalidUrlError("Domínio não suportado.")
+            return DownloadResult(
+                tracks=(
+                    DownloadedTrack(
+                        title=f"Track {len(called_urls)}",
+                        filepath=request.output_dir / f"track-{len(called_urls)}.mp3",
+                    ),
+                ),
+                output_dir=request.output_dir,
+            )
+
+    monkeypatch.setattr(cli, "AudioDownloader", FakeDownloader)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "https://youtu.be/extra002",
+            "--batch-file",
+            str(batch_txt),
+            "-o",
+            str(tmp_path),
+        ],
+    )
+    assert result.exit_code == 0
+    assert called_urls == [
+        "https://youtu.be/extra002",
+        "https://www.youtube.com/watch?v=ok001",
+        "https://example.com/invalida",
+    ]
+    assert "Resumo do Lote" in result.stdout
+    assert "2/3" in result.stdout
+
+
+def test_cli_batch_file_missing_and_conflict_with_search(tmp_path: Path) -> None:
+    missing = runner.invoke(cli.app, ["-f", str(tmp_path / "nao_existe.txt")])
+    assert missing.exit_code == 1
+    assert "não encontrado" in missing.output
+
+    conflict = runner.invoke(cli.app, ["Queen", "-s", "-f", str(tmp_path / "a.txt")])
+    assert conflict.exit_code == 1
+    assert "--batch-file" in conflict.output

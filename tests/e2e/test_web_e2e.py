@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import threading
+import zipfile
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -218,3 +220,49 @@ def test_e2e_search_by_text_and_download_from_results(
     file_item = page.locator("#filesList .file-item").first
     expect(file_item.locator(".file-title")).to_have_text("Easy Lover (Busca ID3)")
     expect(file_item.locator(".file-sub")).to_contain_text("Philip Bailey & Phil Collins")
+
+
+def test_e2e_batch_download_and_export_library_zip(
+    start_live_server: Callable[..., LiveServerHandle],
+    page: Page,
+    tmp_path: Path,
+) -> None:
+    server = start_live_server()
+    page.goto(server.base_url)
+    expect(page.locator("#sseLabel")).to_have_text("SSE conectado")
+    expect(page.locator("#exportZipBtn")).to_be_disabled()
+
+    # Alterna para o modo lote, informa 2 URLs válidas + 1 inválida + comentário
+    page.locator("#batchToggleBtn").click()
+    expect(page.locator("#batchPanel")).to_be_visible()
+
+    page.locator("#batchInput").fill(
+        "# lista de teste\n"
+        "https://www.youtube.com/watch?v=batchOne001\n"
+        "https://vimeo.com/invalida999\n"
+        "https://youtu.be/batchTwo002\n"
+    )
+    expect(page.locator("#batchCount")).to_have_text("3 URL(s)")
+
+    page.locator("#batchSubmitBtn").click()
+
+    # A URL inválida permanece no campo com aviso, enquanto as 2 válidas concluem via SSE
+    expect(page.locator("#formError")).to_have_class("form-error visible")
+    expect(page.locator("#batchInput")).to_have_value("https://vimeo.com/invalida999")
+    expect(page.locator("#jobsList .job-item .status-badge", has_text="Concluído")).to_have_count(2)
+    expect(page.locator("#filesList .file-item")).to_have_count(2)
+    expect(page.locator("#exportZipBtn")).to_be_enabled()
+
+    # Clica em "Baixar .zip" e valida o arquivo .zip real baixado pelo navegador
+    with page.expect_download() as download_info:
+        page.locator("#exportZipBtn").click()
+    download = download_info.value
+    assert download.suggested_filename.endswith(".zip")
+
+    saved_zip = tmp_path / download.suggested_filename
+    download.save_as(saved_zip)
+
+    with zipfile.ZipFile(saved_zip, "r") as zf:
+        names = sorted(zf.namelist())
+        assert len(names) == 2
+        assert all(name.endswith(".mp3") for name in names)

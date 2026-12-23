@@ -49,6 +49,10 @@ uv run musicdownloader "Philip Bailey Easy Lover" --search
 # Apenas listar resultados da busca com URLs (sem baixar) ou baixar o 1º resultado direto
 uv run musicdownloader "Philip Bailey Easy Lover" -s --info
 uv run musicdownloader "Philip Bailey Easy Lover" -s --pick 1
+
+# Baixar múltiplas URLs em lote (por argumentos ou arquivo .txt com uma URL por linha)
+uv run musicdownloader "https://youtu.be/id1" "https://youtu.be/id2"
+uv run musicdownloader --batch-file urls.txt -q 320
 ```
 
 ## Uso com Docker
