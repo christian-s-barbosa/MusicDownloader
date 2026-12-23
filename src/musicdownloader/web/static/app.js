@@ -2,6 +2,15 @@
   "use strict";
 
   const ACTIVE_STATUSES = new Set(["queued", "downloading", "postprocessing"]);
+  const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+  const STATUS_RANK = {
+    queued: 0,
+    downloading: 1,
+    postprocessing: 2,
+    completed: 3,
+    failed: 3,
+    cancelled: 3,
+  };
 
   const state = {
     jobs: [],
@@ -179,6 +188,24 @@
   function upsertJob(job) {
     const idx = state.jobs.findIndex((item) => item.id === job.id);
     if (idx >= 0) {
+      const existing = state.jobs[idx];
+      // Evita que respostas HTTP atrasadas (ex.: POST /api/downloads ou /cancel)
+      // sobrescrevam estados mais recentes já recebidos via SSE.
+      if (TERMINAL_STATUSES.has(existing.status) && !TERMINAL_STATUSES.has(job.status)) {
+        return;
+      }
+      const existingRank = STATUS_RANK[existing.status] ?? 0;
+      const incomingRank = STATUS_RANK[job.status] ?? 0;
+      if (incomingRank < existingRank) {
+        return;
+      }
+      if (
+        existing.stage === "Cancelando..." &&
+        !TERMINAL_STATUSES.has(job.status) &&
+        job.stage !== "Cancelando..."
+      ) {
+        job = { ...job, stage: "Cancelando..." };
+      }
       state.jobs[idx] = job;
     } else {
       state.jobs.unshift(job);

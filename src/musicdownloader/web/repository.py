@@ -220,6 +220,7 @@ class JobRepository:
         title: str | None = None,
     ) -> JobRecord | None:
         now = _utc_now_iso()
+        placeholders = ", ".join("?" for _ in _ACTIVE_STATUSES)
         with self._lock, self._connect() as conn:
             fields: list[str] = ["status = ?", "stage = ?", "updated_at = ?"]
             params: list[Any] = [status, stage, now]
@@ -230,9 +231,11 @@ class JobRepository:
                 fields.append("title = ?")
                 params.append(title)
             params.append(job_id)
+            params.extend(_ACTIVE_STATUSES)
 
             conn.execute(
-                f"UPDATE download_jobs SET {', '.join(fields)} WHERE id = ?",
+                f"UPDATE download_jobs SET {', '.join(fields)} "
+                f"WHERE id = ? AND status IN ({placeholders})",
                 params,
             )
             row = conn.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()

@@ -43,6 +43,31 @@ jobs:
       - name: Executar testes automatizados (Pytest)
         run: uv run pytest -v
 
+  e2e-tests:
+    name: Testes End-to-End (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Instalar Python conforme .python-version
+        run: uv python install
+
+      - name: Instalar dependências (ambiente travado)
+        run: uv sync --frozen --dev
+
+      - name: Instalar navegador Chromium (Playwright)
+        run: uv run playwright install --with-deps chromium
+
+      - name: Executar testes E2E (Playwright)
+        run: uv run pytest -m e2e -v
+
   docker-build:
     name: Build e Smoke Test Docker
     runs-on: ubuntu-latest

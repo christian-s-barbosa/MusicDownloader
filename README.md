@@ -80,7 +80,13 @@ Por padrão, o serviço monta `./downloads` em `/downloads`, mantendo o diretór
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
+
+# Testes unitários e de API (rápidos, 100% offline)
 uv run pytest
+
+# Testes End-to-End no navegador (Playwright — requer Chromium instalado uma vez)
+uv run playwright install chromium
+uv run pytest -m e2e
 ```
 
 ## Aviso Legal e Uso Pessoal

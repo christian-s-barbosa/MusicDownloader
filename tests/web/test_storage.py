@@ -9,6 +9,7 @@ from musicdownloader.web.storage import (
     MediaFileNotFoundError,
     MediaStorage,
 )
+from tests.mp3_factory import write_valid_mp3
 
 
 def test_storage_lists_mp3_recursively_and_ignores_other_files(tmp_path: Path) -> None:
@@ -63,3 +64,68 @@ def test_storage_delete_removes_file_and_empty_playlist_folder(tmp_path: Path) -
     assert not track.exists()
     assert not playlist_dir.exists()
     assert tmp_path.exists()
+
+
+def test_storage_reads_real_id3_tags_duration_and_bitrate(tmp_path: Path) -> None:
+    storage = MediaStorage(tmp_path)
+    mp3_path = write_valid_mp3(
+        tmp_path / "arquivo-generico.mp3",
+        duration_seconds=3.0,
+        title="Canção Real com Acentos",
+        artist="Banda Teste ID3",
+    )
+
+    files = storage.list_files()
+    assert len(files) == 1
+    entry = files[0]
+
+    assert entry.filename == mp3_path.name
+    assert entry.title == "Canção Real com Acentos"
+    assert entry.artist == "Banda Teste ID3"
+    assert entry.duration_seconds == 3
+    assert entry.bitrate_kbps == 128
+    assert entry.size_bytes == mp3_path.stat().st_size
+
+
+def test_storage_reads_audio_info_with_filename_fallback_when_id3_absent_or_blank(
+    tmp_path: Path,
+) -> None:
+    storage = MediaStorage(tmp_path)
+    write_valid_mp3(
+        tmp_path / "Sem Tags.mp3",
+        duration_seconds=2.0,
+    )
+    write_valid_mp3(
+        tmp_path / "Tags Em Branco.mp3",
+        duration_seconds=1.0,
+        title="   ",
+        artist="   ",
+    )
+
+    files_by_name = {item.filename: item for item in storage.list_files()}
+
+    no_tags = files_by_name["Sem Tags.mp3"]
+    assert no_tags.title == "Sem Tags"
+    assert no_tags.artist is None
+    assert no_tags.duration_seconds == 2
+    assert no_tags.bitrate_kbps == 128
+
+    blank_tags = files_by_name["Tags Em Branco.mp3"]
+    assert blank_tags.title == "Tags Em Branco"
+    assert blank_tags.artist is None
+    assert blank_tags.duration_seconds == 1
+    assert blank_tags.bitrate_kbps == 128
+
+
+def test_storage_falls_back_safely_on_corrupted_mp3(tmp_path: Path) -> None:
+    storage = MediaStorage(tmp_path)
+    corrupted = tmp_path / "Corrompido.mp3"
+    corrupted.write_bytes(b"not-a-valid-mp3-stream")
+
+    files = storage.list_files()
+    assert len(files) == 1
+    entry = files[0]
+    assert entry.title == "Corrompido"
+    assert entry.artist is None
+    assert entry.duration_seconds is None
+    assert entry.bitrate_kbps is None
