@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,12 @@ from musicdownloader.core import (
     TrackInfo,
 )
 
-runner = CliRunner()
+runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _clean(text: str) -> str:
+    return _ANSI_RE.sub("", text)
 
 
 def test_format_duration() -> None:
@@ -31,12 +37,13 @@ def test_format_duration() -> None:
 
 def test_cli_help_shows_expected_options() -> None:
     result = runner.invoke(cli.app, ["--help"])
+    output = _clean(result.stdout)
     assert result.exit_code == 0
-    assert "--output" in result.stdout
-    assert "--quality" in result.stdout
-    assert "--playlist" in result.stdout
-    assert "--info" in result.stdout
-    assert "--no-thumbnail" in result.stdout
+    assert "--output" in output
+    assert "--quality" in output
+    assert "--playlist" in output
+    assert "--info" in output
+    assert "--no-thumbnail" in output
 
 
 def test_cli_info_mode_single_video(monkeypatch: pytest.MonkeyPatch) -> None:
